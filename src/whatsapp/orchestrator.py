@@ -276,7 +276,7 @@ class WhatsAppOrchestrator:
         "🔍 *בדיקת מחיר* — `<שם מוצר>`\n"
         "🔖 *מק\"ט* — `מקט <שם>`\n"
         "💰 *עדכון מחיר* — `מחיר <שם> <מחיר>`\n"
-        "🚚 *עדכון משלוח* — `משלוח <שם> קטן/בינוני/גדול`\n"
+        "🚚 *עדכון משלוח* — `משלוח <שם> קטן/בינוני/גדול/חריג`\n"
         "📝 *הוספה לתיאור* — `הוסף תיאור <שם>, <טקסט>`\n"
         "🔄 *החלפת משפט בתיאור* — `החלף תיאור <שם>, <ישן>, <חדש>`\n"
         "📦 *סימון אזל* — `אזל <שם>`\n"
@@ -317,6 +317,29 @@ class WhatsAppOrchestrator:
         import os as _os
         return (_os.getenv("WOOCOMMERCE_URL", "") or getattr(self.wc_client, "url", "")
                 or "https://smadarbetitohome.co.il").rstrip("/")
+
+    SMADAR_PURGE_PATH = "/wp-json/smadar/v1/purge"
+
+    def _purge_site(self) -> bool:
+        """Purge the site's caches (WP Rocket page cache + Elementor + object)
+        so a bot edit shows immediately. Calls the smadar/v1/purge route; needs
+        the matching PHP snippet on the site. Fails quietly so a write is never
+        lost just because the purge route is missing or the cache plugin is off."""
+        import os as _os
+        import requests
+        key = (_os.getenv("BOT_ADMIN_KEY") or _os.getenv("CATEGORY_TOOL_KEY")
+               or _os.getenv("WHATSAPP_VERIFY_TOKEN") or "").strip()
+        try:
+            r = requests.post(self._store_base() + self.SMADAR_PURGE_PATH,
+                              json={"key": key},
+                              headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+                              timeout=25, verify=False)
+            if r.status_code == 200:
+                return True
+            logger.warning(f"[WA] purge route returned {r.status_code}")
+        except Exception as exc:
+            logger.warning(f"[WA] cache purge failed (route missing?): {exc}")
+        return False
 
     def _cart_offers_fetch(self) -> Optional[list]:
         """Current cart-offer products from the site endpoint (incl. out-of-stock,
@@ -634,6 +657,7 @@ class WhatsAppOrchestrator:
             return
         try:
             self.wc_client.put(f"products/{p['id']}", {"stock_status": "outofstock", "status": "draft"})
+            self._purge_site()
             self.wa.send_text(from_number, f'📦 "{p.get("name","")}" סומן כ*אזל מהמלאי* והורד לטיוטה.', reply_to_msg_id=message_id)
         except Exception as exc:
             logger.error(f"[WA] out-of-stock failed: {exc}")
@@ -662,6 +686,7 @@ class WhatsAppOrchestrator:
         val = str(int(price)) if price == int(price) else str(price)
         try:
             self.wc_client.put(f"products/{p['id']}", {"regular_price": val})
+            self._purge_site()
             self.wa.send_text(from_number, f'💰 "{p.get("name","")}" → {val} ₪ ✅', reply_to_msg_id=message_id)
         except Exception as exc:
             logger.error(f"[WA] price update failed: {exc}")
@@ -683,6 +708,7 @@ class WhatsAppOrchestrator:
                 "stock_quantity": qty,
                 "stock_status": "instock" if qty > 0 else "outofstock",
             })
+            self._purge_site()
         except Exception as exc:
             logger.error(f"[WA] stock qty failed: {exc}")
             self.wa.send_text(from_number, "⚠️ עדכון המלאי נכשל. נסה שוב.", reply_to_msg_id=message_id)
@@ -734,15 +760,17 @@ class WhatsAppOrchestrator:
                 f'אם הוא לא מותקן — ההגבלה לא תיאכף; תגיד לי ואפשר להגביל ליחידה אחת (עובד תמיד).',
                 reply_to_msg_id=message_id)
 
-    _SHIP = {"קטן": "משלוח-קטן", "בינוני": "משלוח-בינוני", "גדול": "משלוח-גדול"}
+    _SHIP = {"קטן": "משלוח-קטן", "בינוני": "משלוח-בינוני", "גדול": "משלוח-גדול",
+             "חריג": "משלוח-חריג"}
 
     def _cmd_shipping(self, from_number: str, args: str, message_id: str) -> None:
-        parts = args.rsplit(None, 1)  # split off the last word as the size
+        # the size is the last word; "חריג" (exceptional) is a two-word-safe single token
+        parts = args.rsplit(None, 1)
         size = parts[-1] if parts else ""
         if len(parts) < 2 or size not in self._SHIP:
             self.wa.send_text(
                 from_number,
-                "שימוש: `משלוח <שם מוצר> קטן/בינוני/גדול`\nלמשל: `משלוח שולחן לורי גדול`",
+                "שימוש: `משלוח <שם מוצר> קטן/בינוני/גדול/חריג`\nלמשל: `משלוח שולחן לורי חריג`",
                 reply_to_msg_id=message_id)
             return
         name, slug = parts[0].strip(), self._SHIP[size]
@@ -751,6 +779,7 @@ class WhatsAppOrchestrator:
             return
         try:
             self.wc_client.put(f"products/{p['id']}", {"shipping_class": slug})
+            self._purge_site()   # make the change show on the site immediately
             self.wa.send_text(from_number, f'🚚 "{p.get("name","")}" → משלוח {size} ✅', reply_to_msg_id=message_id)
         except Exception as exc:
             logger.error(f"[WA] shipping update failed: {exc}")
@@ -778,16 +807,19 @@ class WhatsAppOrchestrator:
             return
         try:
             # Re-apply current values → WC re-saves (clean_post_cache + shipping
-            # transients) and any cache plugin purges the product page on update.
+            # transients), then purge the whole site cache (WP Rocket + Elementor).
             payload = {"status": p.get("status") or "publish"}
             if p.get("shipping_class"):
                 payload["shipping_class"] = p["shipping_class"]
             self.wc_client.put(f"products/{p['id']}", payload)
+            purged = self._purge_site()
+            tail = ("המטמון הכללי של האתר נוקה — אמור להתעדכן מיד."
+                    if purged else
+                    "המטמון של המוצר נוקה. אם עדיין לא מתעדכן — צריך להוסיף את snippet "
+                    "ה‑purge באתר (שלחתי לך אותו).")
             self.wa.send_text(
                 from_number,
-                f'♻️ "{p.get("name","")}" רוענן — המטמון של המוצר נוקה.\n'
-                f'בדוק שוב בעוד דקה. אם עדיין לא מתעדכן — ייתכן שצריך לנקות מטמון כללי '
-                f'מתוסף המטמון באתר.',
+                f'♻️ "{p.get("name","")}" רוענן — {tail}',
                 reply_to_msg_id=message_id)
         except Exception as exc:
             logger.error(f"[WA] clear cache failed: {exc}")
