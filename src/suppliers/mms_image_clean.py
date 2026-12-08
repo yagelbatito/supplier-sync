@@ -70,10 +70,44 @@ def detect_banner(img):
 
 
 def remove_circle(img, circle):
+    """Inpaint a badge disc away. The mask is widened to r*1.45 because the
+    detectors under-estimate the radius by ~20%; a tight mask leaves a ring of
+    badge colour that inpaint then spreads inward (a solid coloured blob)."""
     cx, cy, r = circle
     mask = np.zeros(img.shape[:2], np.uint8)
-    cv2.circle(mask, (cx, cy), r + 12, 255, -1)
-    return cv2.inpaint(img, mask, 7, cv2.INPAINT_TELEA)
+    cv2.circle(mask, (cx, cy), int(r * 1.45), 255, -1)
+    return cv2.inpaint(img, mask, 12, cv2.INPAINT_TELEA)
+
+
+def hough_topright(img):
+    """A round badge disc in the top-right corner, found by its edge regardless of
+    fill colour (catches red 'NOVEMBER SALE' / 'מבצע סוף שנה' discs that the yellow
+    detector misses). Returns (cx, cy, r) or None."""
+    H, W = img.shape[:2]
+    blur = cv2.medianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 5)
+    for p2 in (45, 38, 32, 28):
+        circles = cv2.HoughCircles(blur, cv2.HOUGH_GRADIENT, dp=1.2, minDist=W, param1=80,
+                                   param2=p2, minRadius=int(0.08 * W), maxRadius=int(0.30 * W))
+        if circles is None:
+            continue
+        best = None
+        for cx, cy, r in np.round(circles[0]).astype(int):
+            if cx > 0.55 * W and cy < 0.5 * H and (best is None or r > best[2]):
+                best = (int(cx), int(cy), int(r))
+        if best:
+            return best
+    return None
+
+
+def strip_badge(img):
+    """Remove any promo badge disc (yellow clearance OR red/dark top-right) from a
+    product image. Returns (clean_img, circle_or_None). Does not touch the banner."""
+    c = detect_circle(img)
+    if not c:
+        c = hough_topright(img)
+    if c:
+        return remove_circle(img, c), c
+    return img, None
 
 
 def read_circle_price(img, circle, ai):
