@@ -12,10 +12,13 @@ the band gate leaves lifestyle/clean images untouched. Resumable: a product mark
 """
 import os
 import sys
+import time
 import warnings
 
 warnings.filterwarnings("ignore")
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -27,6 +30,7 @@ APPLY = "--apply" in sys.argv
 LIMIT = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--limit=")), 0)
 FLAG = "_mur_cropped"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120"
+SLEEP = 0.4   # be gentle on the store so it doesn't start refusing connections
 
 
 def meta_get(p, k):
@@ -42,16 +46,22 @@ def main():
                           consumer_secret=s.woocommerce_secret, wp_user=s.wp_user,
                           wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=not APPLY)
     sess = requests.Session(); sess.headers["User-Agent"] = UA
+    sess.mount("https://", HTTPAdapter(max_retries=Retry(
+        total=4, backoff_factor=1.5, status_forcelist=[429, 500, 502, 503, 504])))
     stats = {"mur": 0, "done_already": 0, "no_band": 0, "cropped": 0, "failed": 0}
     page = 1
     processed = 0
     while True:
         batch = None
         for _ in range(6):
-            batch = c.get("products", params={"per_page": 100, "page": page, "status": "any",
-                          "_fields": "id,sku,name,images,meta_data"})
+            try:
+                batch = c.get("products", params={"per_page": 100, "page": page, "status": "any",
+                              "_fields": "id,sku,name,images,meta_data"})
+            except Exception:
+                batch = None
             if batch is not None:
                 break
+            time.sleep(3)
         if not batch:
             break
         for p in batch:
@@ -68,9 +78,12 @@ def main():
             try:
                 raw = sess.get(imgs[0]["src"], timeout=40).content
                 cleaned = crop_bytes(raw)
+                consec_fail = 0
             except Exception as exc:
                 stats["failed"] += 1
+                consec_fail = locals().get("consec_fail", 0) + 1
                 print(f"  dl fail {sku}: {str(exc)[:40]}", flush=True)
+                time.sleep(min(30, 3 * consec_fail))   # back off while the store recovers
                 continue
             if cleaned is None:
                 stats["no_band"] += 1
@@ -92,6 +105,8 @@ def main():
             except Exception as exc:
                 stats["failed"] += 1
                 print(f"  fail {sku}: {str(exc)[:50]}", flush=True)
+                time.sleep(3)
+            time.sleep(SLEEP)   # throttle so the store keeps answering
             if LIMIT and processed >= LIMIT:
                 break
         if LIMIT and processed >= LIMIT:
