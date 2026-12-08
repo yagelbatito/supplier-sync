@@ -218,9 +218,24 @@ def main():
             stats["skip_img"] += 1
             continue
 
+        # Crop the 'מוריאל אומנות' text band off the photo before upload, so new
+        # products come in clean. Falls back to the source URL if there's no band.
+        img_block = [{"src": img}]
+        try:
+            from src.suppliers.muriel_image import crop_bytes
+            rr = sess.get(img, timeout=40)
+            if rr.status_code == 200:
+                cleaned = crop_bytes(rr.content)
+                if cleaned:
+                    mid = c.upload_media(cleaned, f"{sku.lower()}-clean.jpg", "image/jpeg")
+                    if mid:
+                        img_block = [{"id": mid}]
+        except Exception as _e:
+            print(f"  img crop skipped {sku}: {str(_e)[:50]}", flush=True)
+
         payload = {
             "name": name, "sku": sku, "status": "publish",
-            "description": build_desc(it), "images": [{"src": img}],
+            "description": build_desc(it), "images": img_block,
             "categories": [{"id": CAT_ID[cat]}],
         }
         try:
