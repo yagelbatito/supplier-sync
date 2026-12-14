@@ -70,8 +70,14 @@ def main():
         img = (src.get("images") or [{}])[0].get("src", "")
         new_price = int(round(price * MULT))
 
-        # skip if already uploaded
-        ex = c.get("products", params={"sku": store_sku, "_fields": "id"})
+        # skip if already uploaded (resilient: don't crash the run on a hiccup)
+        ex = None
+        for _try in range(4):
+            try:
+                ex = c.get("products", params={"sku": store_sku, "_fields": "id"})
+                break
+            except Exception:
+                time.sleep(3 * (_try + 1))
         if ex:
             stats["exists"] += 1
             continue
