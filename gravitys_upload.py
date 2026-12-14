@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import time
+import urllib.request
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -28,8 +29,31 @@ from src.woocommerce.client import WooCommerceClient
 APPLY = "--apply" in sys.argv
 LIMIT = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--limit=")), 0)
 MULT = 0.85
-SCRATCH = r"C:\Users\smada\AppData\Local\Temp\claude\ccc6b909bee67225\bfce40c2-2fd6-4053-864b-185ef2e8e0ac\scratchpad"
+MAP_PATH = os.path.join("config", "gravitys_categories.json")   # owner-approved sku -> cat_id
+STORE_API = "https://gravitys.co.il/wp-json/wc/store/v1/products?per_page=100&page={}"
 SUPPLIER = "Gravity's"
+
+
+def scrape_gravitys():
+    """Pull the whole Gravity's catalogue from its public WC Store API."""
+    prods = {}
+    page = 1
+    while True:
+        req = urllib.request.Request(STORE_API.format(page),
+                                     headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
+        try:
+            batch = json.load(urllib.request.urlopen(req, timeout=40))
+        except Exception as exc:
+            print(f"  scrape stop page {page}: {exc}", flush=True)
+            break
+        if not batch:
+            break
+        for p in batch:
+            prods[str(p.get("sku", ""))] = p
+        if len(batch) < 100:
+            break
+        page += 1
+    return list(prods.values())
 
 
 def price_of(p):
@@ -45,8 +69,9 @@ def main():
     c = WooCommerceClient(url=s.woocommerce_url, consumer_key=s.woocommerce_key,
                           consumer_secret=s.woocommerce_secret, wp_user=s.wp_user,
                           wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=not APPLY)
-    approved = json.load(open(os.path.join(SCRATCH, "gravitys_approved.json"), encoding="utf-8"))
-    raw = json.load(open(os.path.join(SCRATCH, "gravitys_all_raw.json"), encoding="utf-8"))
+    approved = json.load(open(MAP_PATH, encoding="utf-8"))
+    raw = scrape_gravitys()
+    print(f"scraped {len(raw)} Gravity's products; {len(approved)} approved", flush=True)
     by_sku = {str(p.get("sku", "")): p for p in raw}
 
     stats = {"approved": len(approved), "missing": 0, "exists": 0,
