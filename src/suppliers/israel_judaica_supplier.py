@@ -114,8 +114,14 @@ def _normalize(sku: str, raw: dict) -> Optional[dict]:
         price = float(raw.get("price") or 0)
     except (TypeError, ValueError):
         price = 0.0
+    # The API names a .jpg for some products and a .webp for others, but the .webp
+    # lives under /webp/ (not /big/) and a plain /big/<name>.webp 301-redirects.
+    # EVERY product, however, has a .jpg under /big/<number>.jpg — reachable with
+    # no auth — so normalise to that. Pass it straight to WooCommerce as an image
+    # src (WP side-loads it); downloading through the session fails from CI.
     img_file = (raw.get("image") or "").strip()
-    image_url = f"{IMAGE_DIR}{img_file}" if img_file else ""
+    num = re.sub(r"\D", "", img_file.split(".")[0]) if img_file else ""
+    image_url = f"{IMAGE_DIR}{num}.jpg" if num else ""
     try:
         min_order = int(float(raw.get("min_order") or 0))
     except (TypeError, ValueError):

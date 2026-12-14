@@ -255,13 +255,10 @@ def main():
                 product_svc.update(existing["id"], prod, cat_ids, [], shipping_class=ship)
                 updated += 1
             else:
-                # NEW — download image via session, upload to WP, enrich text.
-                media = []
-                img = ij.download_image(session, p["image_url"])
-                if img:
-                    mid = c.upload_media(img, f"{src_sku}.jpg", "image/jpeg")
-                    if mid:
-                        media = [{"id": mid}]
+                # NEW — hand WP the /big/<number>.jpg URL to side-load. This is
+                # robust from CI (the WP server fetches it, not GitHub's IP, which
+                # the site redirects) and sidesteps the .webp/path issue.
+                media = [{"src": p["image_url"]}] if p.get("image_url") else []
                 if not media:
                     prod.mark_for_review("No image from ART"); no_image += 1
                 if content_gen.available:
