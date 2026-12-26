@@ -7,6 +7,9 @@ out-of-stock here, and anything back in stock is re-enabled. For the colour
 variable products it updates each colour variation independently. It never
 creates or deletes products and never touches prices or content — stock only.
 
+A product whose quantity is managed on the store (e.g. `מלאי <שם> 5` in the
+WhatsApp bot) is left alone: the owner's number wins over the supplier's status.
+
     python hcraft_stock_sync.py            # DRY-RUN (report changes)
     python hcraft_stock_sync.py --apply
 """
@@ -34,7 +37,7 @@ def main():
     tok = H.get_token()
     cats = H.categories(tok)
 
-    stats = {"checked": 0, "unchanged": 0, "updated": 0, "var_updated": 0, "missing": 0, "failed": 0}
+    stats = {"checked": 0, "unchanged": 0, "updated": 0, "var_updated": 0, "own_qty": 0, "missing": 0, "failed": 0}
     for cat_name, (_store_cat, _mult) in H.TARGETS.items():
         prods = H.fetch_category(tok, cats[cat_name])
         for g in H.group_products(prods):
@@ -42,7 +45,7 @@ def main():
             sku = f"{H.SKU_PREFIX}-{rep['id']}"
             stats["checked"] += 1
             try:
-                found = wc.get("products", params={"sku": sku, "_fields": "id,type,stock_status"})
+                found = wc.get("products", params={"sku": sku, "_fields": "id,type,stock_status,manage_stock"})
             except Exception:
                 found = None
             if not found:
@@ -50,6 +53,9 @@ def main():
                 continue
             prod = found[0]
             pid = prod["id"]
+            if prod.get("manage_stock"):
+                stats["own_qty"] += 1
+                continue
 
             if g["variable"]:
                 # per-colour: match each sibling's live stock to its variation
@@ -59,10 +65,13 @@ def main():
                         want[color] = "instock" if m.get("isInStock") else "outofstock"
                 try:
                     variations = wc.get(f"products/{pid}/variations",
-                                        params={"per_page": 100, "_fields": "id,stock_status,attributes"})
+                                        params={"per_page": 100, "_fields": "id,stock_status,manage_stock,attributes"})
                 except Exception:
                     variations = []
                 for v in (variations or []):
+                    if v.get("manage_stock"):
+                        stats["own_qty"] += 1
+                        continue
                     opt = (v.get("attributes") or [{}])[0].get("option", "")
                     target = want.get(opt)
                     if target and target != v.get("stock_status"):
