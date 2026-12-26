@@ -7,6 +7,7 @@ import pytest
 
 import muriel_erase_name as tool
 from src.suppliers.muriel_name import _REFS, erase_name, erase_name_bytes, find_name
+from src.suppliers.photo_swap import Sheets, swap_main_photo
 
 
 def photo(name=True, width=600, name_width=240, typeface=0):
@@ -62,7 +63,7 @@ def product(photo_name="p0172.webp"):
 
 def test_main_photo_is_swapped_and_originals_are_remembered():
     store = Store()
-    tool.apply_to_product(store, product(), b"new")
+    swap_main_photo(store, product(), b"new", "x.jpg", tool.ORIGINALS)
     assert [i["id"] for i in store.puts[0]["images"]] == [77, 6]
     assert json.loads(store.puts[0]["meta_data"][0]["value"]) == [5, 6]
 
@@ -70,7 +71,7 @@ def test_main_photo_is_swapped_and_originals_are_remembered():
 def test_refused_upload_leaves_the_product_as_is():
     store = Store(upload=None)
     with pytest.raises(RuntimeError):
-        tool.apply_to_product(store, product(), b"new")
+        swap_main_photo(store, product(), b"new", "x.jpg", tool.ORIGINALS)
     assert store.puts == []
 
 
@@ -81,8 +82,9 @@ def test_photos_the_owner_replaced_are_not_touched(name, expected):
     assert tool.is_supplier_photo(product(name)) is expected
 
 
-def test_preview_sheet(tmp_path, monkeypatch):
-    monkeypatch.setattr(tool, "PREVIEW_DIR", tmp_path / "p")
+def test_preview_sheet(tmp_path):
     raw = jpg(photo())
-    tool.save_sheet([("MUR-p1", raw, erase_name_bytes(raw))], 1)
+    sheets = Sheets(tmp_path / "p")
+    sheets.add("MUR-p0172", raw, erase_name_bytes(raw))
+    sheets.save()
     assert (tmp_path / "p" / "sheet-001.jpg").stat().st_size > 1000

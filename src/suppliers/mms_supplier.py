@@ -97,6 +97,24 @@ def _ocr(cli, img_bytes: bytes, model: str) -> dict:
     return {}
 
 
+class _Vision:
+    """The raw OpenAI client, with the interface mms_image_clean expects."""
+    available = True
+
+    def __init__(self, cli, model):
+        self._cli, self._model = cli, model
+
+    def chat_messages(self, messages, max_tokens=60, temperature=0, json_mode=True):
+        try:
+            r = self._cli.chat.completions.create(
+                model=self._model, messages=messages, max_tokens=max_tokens, temperature=temperature,
+                response_format={"type": "json_object"})
+            return r.choices[0].message.content
+        except Exception as exc:
+            logger.warning(f"M.M.S badge check failed: {str(exc)[:80]}")
+            return None
+
+
 def _sku_from_name(fn: str) -> str:
     m = re.findall(r"\d{5,8}", fn.split("/")[-1])
     return m[-1] if m else ""
@@ -131,9 +149,10 @@ def fetch_all(share_url: str, ai_client, ocr_model: str = "gpt-4o-mini", max_ite
             try:
                 import cv2
                 import numpy as _np
+
                 from src.suppliers import mms_image_clean as _mic
                 _arr = cv2.cvtColor(_np.array(im), cv2.COLOR_RGB2BGR)
-                _clean_arr, _c = _mic.strip_badge(_arr)
+                _clean_arr, _c = _mic.strip_badge(_arr, ai=_Vision(ai_client, ocr_model))
                 if _c:
                     im = Image.fromarray(cv2.cvtColor(_clean_arr, cv2.COLOR_BGR2RGB))
             except Exception as _e:
