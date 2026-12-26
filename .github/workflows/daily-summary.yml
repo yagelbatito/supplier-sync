@@ -1,0 +1,27 @@
+name: Daily Owner Summary
+
+# Asks the bot to WhatsApp the owner yesterday's sales, orders and low stock.
+# Sunday-Friday morning (Israel); Sunday's message covers Friday + Saturday.
+# Needs the repo secret SMADAR_REC_SECRET, equal to the same variable in Render.
+on:
+  schedule:
+    - cron: "12 6 * * 0-5"   # 08:12 Israel in winter, 09:12 in summer
+  workflow_dispatch:
+
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Send summary
+        env:
+          SECRET: ${{ secrets.SMADAR_REC_SECRET }}
+          BASE: ${{ secrets.BOT_BASE_URL }}
+        run: |
+          if [ -z "$SECRET" ]; then
+            echo "::warning::SMADAR_REC_SECRET repo secret not set, summary skipped."
+            exit 0
+          fi
+          [ -z "$BASE" ] && BASE="https://smadar-whatsapp.onrender.com"
+          curl -sS --fail-with-body -m 300 -X POST -H "X-Smadar-Secret: $SECRET" \
+            "$BASE/webhooks/smadar-daily-summary"

@@ -27,6 +27,7 @@ from src.models.product import SupplierProduct
 from src.whatsapp.message_parser import ParsedCommand, parse_command
 from src.whatsapp.meta_client import WhatsAppClient
 from src.whatsapp.ocr_service import OcrResult, OcrService
+from src.whatsapp.owner_commands import MAX_CHOICES, OwnerCommandsMixin
 from src.whatsapp.pending_store import PendingStore
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.client import WooCommerceClient
@@ -42,7 +43,7 @@ logger = get_logger(__name__)
 IMAGE_DIR = "data/whatsapp_images"
 
 
-class WhatsAppOrchestrator:
+class WhatsAppOrchestrator(OwnerCommandsMixin):
     """End-to-end coordinator for the WhatsApp → WC flow.
 
     Constructed once at startup by whatsapp_listener.build_orchestrator(),
@@ -77,6 +78,8 @@ class WhatsAppOrchestrator:
         self.suppliers_config = suppliers_config
         self.shipping_class_map = shipping_class_map or {}
 
+        self._init_owner_commands()
+
         Path(IMAGE_DIR).mkdir(parents=True, exist_ok=True)
 
     # ── Entry: incoming image ────────────────────────────────────
@@ -95,6 +98,8 @@ class WhatsAppOrchestrator:
         immediately without waiting for a separate reply.
         """
         logger.info(f"[WA] Image received: msg_id={message_id} from={from_number}")
+        # A new photo starts a new subject: a later bare number is its price.
+        self._clear_choice(from_number)
         cmd = parse_command(caption) if caption else ParsedCommand()
 
         # 1. Download from Meta CDN (URLs expire in ~5min, need bearer auth)
@@ -116,6 +121,12 @@ class WhatsAppOrchestrator:
                 f.write(image_bytes)
         except OSError as exc:
             logger.error(f"Could not save image to {local_path}: {exc}")
+
+        # Caption "תמונה <שם>" → add the photo to an existing product.
+        image_target = self._image_target(caption)
+        if image_target:
+            self._cmd_add_image(from_number, image_target, local_path, mime, message_id)
+            return
 
         # 2. OCR. We tell the user we're working so they don't think it's stuck.
         self.wa.send_text(from_number, "⏳ מעבד את התמונה...", reply_to_msg_id=message_id)
@@ -192,8 +203,6 @@ class WhatsAppOrchestrator:
         """
         logger.info(f"[WA] Text received: msg_id={message_id} reply_to={reply_to_msg_id} body={body!r}")
 
-        cmd = parse_command(body)
-
         # Find which pending record this command refers to.
         target_msg_id: Optional[str] = None
         record: Optional[dict] = None
@@ -203,6 +212,16 @@ class WhatsAppOrchestrator:
             if rec and rec.get("status") == "awaiting_price":
                 target_msg_id = reply_to_msg_id
                 record = rec
+        if not record:
+            # A number answering the list we just sent.
+            if self._handle_choice_reply(from_number, body, message_id):
+                return
+            # A clear command must not be mistaken for a waiting photo's details.
+            if self._is_owner_command(body):
+                self._handle_command_or_query(from_number, body, message_id)
+                return
+
+        cmd = parse_command(body)
         if not record:
             # Fallback: latest pending item for this user.
             candidates = [
@@ -218,6 +237,17 @@ class WhatsAppOrchestrator:
             # No image is waiting for a price → treat the text as a management
             # command (mark out of stock / delete) or a product-lookup query.
             self._handle_command_or_query(from_number, body, message_id)
+            return
+
+        # "תמונה <שם>" after a photo → that photo belongs to an existing product.
+        image_target = self._image_target(body)
+        if image_target:
+            self._cmd_add_image(
+                from_number, image_target,
+                record.get("image_local_path", ""), record.get("image_mime", "image/jpeg"),
+                message_id,
+                on_done=lambda: self.store.mark_status(target_msg_id, "synced", {"action": "image_added"}),
+            )
             return
 
         # Cancel command
@@ -273,6 +303,11 @@ class WhatsAppOrchestrator:
     _MENU = (
         "🛠️ *תפריט ניהול*\n\n"
         "📷 *העלאת מוצר* — שלח תמונה + פרטים\n"
+        "🖼️ *תמונה למוצר קיים* — תמונה עם הכיתוב `תמונה <שם>`\n"
+        "📝 *טיוטות* — `טיוטות` · `פרסם <שם>`\n"
+        "🧾 *הזמנות* — `הזמנות היום` · `הזמנות אתמול` · `הזמנה <מספר>`\n"
+        "📊 *סיכום* — `סיכום` · `סיכום אתמול`\n"
+        "🏷️ *מבצע זמני* — `מבצע <שם> 20% עד 1.1` · `בטל מבצע <שם>`\n"
         "🔍 *בדיקת מחיר* — `<שם מוצר>`\n"
         "🔖 *מק\"ט* — `מקט <שם>`\n"
         "💰 *עדכון מחיר* — `מחיר <שם> <מחיר>`\n"
@@ -286,6 +321,7 @@ class WhatsAppOrchestrator:
         "♻️ *ניקוי מטמון* — `נקה מטמון <שם>`\n"
         "✉️ *מייל דיוור/מבצע* — `דיוור`\n"
         "🛒 *הצעות עגלה* — `הוסף להצעות העגלה <שם/קישור> ב-20%` · `הסר מהצעות העגלה <שם>` · `מה יש בהצעות העגלה?`\n\n"
+        "אם כמה מוצרים מתאימים לשם, אשלח רשימה ממוספרת ותבחר מספר.\n"
         "הקלד *תפריט* בכל רגע כדי לראות שוב את הרשימה."
     )
 
@@ -373,6 +409,8 @@ class WhatsAppOrchestrator:
     def _resolve_cart_target(self, from_number: str, query: str, message_id: str, verb: str) -> Optional[dict]:
         """Resolve a product from a /product/<slug> link or a name (per the spec:
         decode the slug and look it up; otherwise fall back to name/SKU search)."""
+        if self._picked_product():
+            return self._picked_product()
         query = (query or "").strip()
         if not query:
             self.wa.send_text(from_number, f"כתוב שם מוצר או קישור {verb}.", reply_to_msg_id=message_id)
@@ -499,6 +537,9 @@ class WhatsAppOrchestrator:
         if text in ("תפריט", "עזרה", "פקודות", "menu", "Menu", "help", "?", "עזרא"):
             self._send_menu(from_number, message_id)
             return
+        self._ctx.text = text   # re-run as-is once the owner picks from a list
+        if self._handle_owner_command(from_number, text, message_id):
+            return
         # cart offers — add/remove/pct are matched FIRST (they also contain the
         # words "הצעות"/"עגלה"), then any other mention of cart offers is treated
         # as the "list" query, so almost any phrasing works.
@@ -619,13 +660,17 @@ class WhatsAppOrchestrator:
                 return res[0]
         return None
 
-    def _resolve_one(self, from_number: str, query: str, message_id: str, verb: str) -> Optional[dict]:
+    def _resolve_one(self, from_number: str, query: str, message_id: str, verb: str,
+                     resume=None) -> Optional[dict]:
         """Pick a single product to act on, or message the user and return None.
 
-        Accepts a NAME or an exact מק"ט (SKU). When several products share the
-        name, we list them WITH their SKU so the user can re-run the command
-        with the exact SKU to target one precisely.
+        Accepts a NAME or an exact מק"ט (SKU). When several products match, we
+        send a numbered list; the owner's number then runs `resume(product, id)`,
+        or by default re-runs the same command on the chosen product.
         """
+        picked = self._picked_product()
+        if picked:
+            return picked
         if not query:
             self.wa.send_text(from_number, f"כתוב את שם המוצר {verb}. למשל: `אזל שולחן לורי`", reply_to_msg_id=message_id)
             return None
@@ -633,22 +678,17 @@ class WhatsAppOrchestrator:
         by_sku = self._find_by_sku(query)
         if by_sku:
             return by_sku
-        results = self._search_products(query, limit=8)
+        results = self._search_products(query, limit=MAX_CHOICES + 1)
         if not results:
             self.wa.send_text(from_number, f'🔍 לא נמצא מוצר בשם "{query}".', reply_to_msg_id=message_id)
             return None
-        # exact (case-insensitive) name match wins — but only if it's unique
-        exact = [p for p in results if p.get("name", "").strip() == query.strip()]
         if len(results) == 1:
             return results[0]
-        if len(exact) == 1:
-            return exact[0]
-        lines = [f'נמצאו {len(results)} מוצרים ל"{query}". כדי לדייק — הרץ שוב את הפקודה עם המק"ט מהרשימה:']
-        for p in results[:8]:
-            price = p.get("price") or p.get("regular_price") or "?"
-            sku = p.get("sku") or "—"
-            lines.append(f'• {p.get("name","")} — {price} ₪  ·  מק"ט: {sku}')
-        self.wa.send_text(from_number, "\n".join(lines), reply_to_msg_id=message_id)
+        # Even one exact name is ambiguous when others match: let the owner
+        # decide, with exact names first.
+        results.sort(key=lambda p: p.get("name", "").strip() != query.strip())
+        self._ask_which(from_number, results, message_id,
+                        f'🔢 יש כמה מוצרים שמתאימים ל"{query}". לאיזה מוצר התכוונת {verb}?', resume)
         return None
 
     def _cmd_out_of_stock(self, from_number: str, query: str, message_id: str) -> None:
@@ -714,10 +754,13 @@ class WhatsAppOrchestrator:
             self.wa.send_text(from_number, "⚠️ עדכון המלאי נכשל. נסה שוב.", reply_to_msg_id=message_id)
             return
         if qty > 0:
+            # "אזל" also unpublishes, so restocking alone doesn't bring it back.
+            draft_note = (f'\n⚠️ המוצר עדיין טיוטה ולא מופיע באתר. לפרסום: `פרסם {p.get("sku") or p.get("name","")}`'
+                          if p.get("status") == "draft" else "")
             self.wa.send_text(
                 from_number,
                 f'📦 "{p.get("name","")}" → *{qty}* יחידות במלאי ✅\n'
-                f'המוצר יֵאזל אוטומטית כשהכמות תגיע ל-0.',
+                f'המוצר יֵאזל אוטומטית כשהכמות תגיע ל-0.{draft_note}',
                 reply_to_msg_id=message_id)
         else:
             self.wa.send_text(

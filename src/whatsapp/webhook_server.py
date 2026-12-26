@@ -108,6 +108,13 @@ def create_app(orchestrator: WhatsAppOrchestrator) -> FastAPI:
     except Exception as exc:
         logger.warning(f"recovery tool not mounted: {exc}")
 
+    # Daily owner summary (called once a day by a scheduled GitHub workflow).
+    try:
+        from src.whatsapp.owner_commands import register_daily_summary
+        register_daily_summary(app, orchestrator)
+    except Exception as exc:
+        logger.warning(f"daily summary not mounted: {exc}")
+
     @app.get("/webhook/whatsapp", response_class=PlainTextResponse)
     def verify(
         hub_mode: str = Query("", alias="hub.mode"),
