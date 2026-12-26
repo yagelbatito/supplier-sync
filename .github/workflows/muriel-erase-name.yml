@@ -1,0 +1,52 @@
+name: Muriel - erase supplier name
+
+# Manual only. "preview" changes nothing and attaches before/after pictures.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview = pictures only, apply = change the store, undo = original photos back"
+        type: choice
+        options: [preview, apply, undo]
+        default: preview
+      limit:
+        description: "Max products with the name (empty = all)"
+        required: false
+        default: ""
+
+concurrency:
+  group: muriel-sync
+  cancel-in-progress: false
+
+jobs:
+  erase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - name: Run
+        env:
+          WOOCOMMERCE_URL: ${{ secrets.WOOCOMMERCE_URL }}
+          WOOCOMMERCE_KEY: ${{ secrets.WOOCOMMERCE_KEY }}
+          WOOCOMMERCE_SECRET: ${{ secrets.WOOCOMMERCE_SECRET }}
+          SITE_ACCESS_TOKEN: ${{ secrets.SITE_ACCESS_TOKEN }}
+          WP_USER: ${{ secrets.WP_USER }}
+          WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
+          VERIFY_SSL: "false"
+          MODE: ${{ inputs.mode }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          ARGS=()
+          if [ "$MODE" != "preview" ]; then ARGS+=("--$MODE"); fi
+          if [ -n "$LIMIT" ]; then ARGS+=("--limit=$LIMIT"); fi
+          python -u muriel_erase_name.py "${ARGS[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.mode == 'preview'
+        with:
+          name: muriel-preview
+          path: muriel_preview/
+          if-no-files-found: ignore

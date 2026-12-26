@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src.core.config_loader import load_app_settings
+from src.suppliers.muriel_name import erase_name_bytes
 from src.woocommerce.client import WooCommerceClient
 
 DATA_URL = "https://muriel-art-catalog.vercel.app/data.json"
@@ -167,7 +168,7 @@ def main():
 
     consumed = set()
     stats = {"variable": 0, "simple": 0, "skip_novalue": 0, "skip_route": 0,
-             "skip_watermark": 0, "skip_img": 0, "exists": 0, "created": 0, "failed": 0}
+             "skip_watermark": 0, "skip_img": 0, "skip_name_not_erased": 0, "exists": 0, "created": 0, "failed": 0}
     created = 0
     for it in items:
         if it["id"] in consumed:
@@ -218,20 +219,23 @@ def main():
             stats["skip_img"] += 1
             continue
 
-        # Crop the 'מוריאל אומנות' text band off the photo before upload, so new
-        # products come in clean. Falls back to the source URL if there's no band.
-        img_block = [{"src": img}]
+        # Erase the supplier name from the photo (the dimensions stay). If that
+        # can't be done now, skip the product: a later run will create it. It must
+        # not go live with the name on it.
         try:
-            from src.suppliers.muriel_image import crop_bytes
             rr = sess.get(img, timeout=40)
-            if rr.status_code == 200:
-                cleaned = crop_bytes(rr.content)
-                if cleaned:
-                    mid = c.upload_media(cleaned, f"{sku.lower()}-clean.jpg", "image/jpeg")
-                    if mid:
-                        img_block = [{"id": mid}]
-        except Exception as _e:
-            print(f"  img crop skipped {sku}: {str(_e)[:50]}", flush=True)
+            rr.raise_for_status()
+            cleaned = erase_name_bytes(rr.content)
+            img_block = [{"src": img}]
+            if cleaned:
+                mid = c.upload_media(cleaned, f"{sku.lower()}.jpg", "image/jpeg")
+                if not mid:
+                    raise RuntimeError("image upload refused")
+                img_block = [{"id": mid}]
+        except Exception as exc:
+            stats["skip_name_not_erased"] += 1
+            print(f"  skipped {sku}, photo not cleaned: {str(exc)[:60]}", flush=True)
+            continue
 
         payload = {
             "name": name, "sku": sku, "status": "publish",
