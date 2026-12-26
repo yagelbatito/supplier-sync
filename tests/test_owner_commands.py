@@ -154,6 +154,37 @@ def test_out_of_range_keeps_list_open_and_cancel_closes_it(chairs):
     assert chairs.wc_client.puts == []
 
 
+@pytest.mark.parametrize("reply,expected", [
+    ("2", [2]), ("2.", [2]), ("מספר 2", [2]), ("1 + 2", [1, 2]), ("1+2", [1, 2]), ("1,2", [1, 2]),
+    ("1 2", [1, 2]), ("1 ו 2", [1, 2]), ("1 ו-3", [1, 3]), ("1 ו2", [1, 2]), ("גם 1 וגם 2", [1, 2]),
+    ("גם את 1 וגם את 2", [1, 2]), ("את 1 ואת 3", [1, 3]), ("1-3", [1, 2, 3]), ("1, 2 ו-3", [1, 2, 3]),
+    ("2 2", [2]), ("הכל", [1, 2, 3]), ("כולם", [1, 2, 3]),
+    ("כן", None), ("מחיר שולחן 50", None), ("1 שולחן", None), ("459", None), ("+", None), ("", None),
+])
+def test_parse_picks(reply, expected):
+    assert oc.parse_picks(reply, 3) == expected
+
+
+def test_several_products_at_once(chairs):
+    say(chairs, "מחיר כיסא בר דמוי עור 990")
+    say(chairs, "1 + 2")
+    assert chairs.wc_client.puts == [(2, {"regular_price": "990"}), (1, {"regular_price": "990"})]
+    assert len([b for _, b in chairs.wa.sent if "990 ₪ ✅" in b]) == 2
+
+
+def test_one_bad_number_changes_nothing(chairs):
+    say(chairs, "מחיר כיסא בר דמוי עור 990")
+    assert "לא שיניתי" in say(chairs, "1 + 9")
+    assert chairs.wc_client.puts == []
+
+
+def test_one_missing_product_does_not_stop_the_rest(chairs):
+    say(chairs, "מחיר כיסא בר דמוי עור 990")
+    del chairs.wc_client.products[2]
+    say(chairs, "הכל")
+    assert [pid for pid, _ in chairs.wc_client.puts] == [1, 3]
+
+
 def test_other_message_closes_list_and_pick_is_used_once(chairs):
     say(chairs, "מחיר כיסא בר 50")
     say(chairs, "תפריט")

@@ -61,6 +61,28 @@ _EDIT_RE = re.compile(
 _DETAIL_KEYS_RE = re.compile(r"(?:^|\s)(?:שם|ספק|קטגוריה|מחיר|מלאי|מידות|מקט)(?=[\s:=])")
 
 
+_YES = {"כן", "אישור", "מאשר", "מאשרת", "אוקיי", "ok"}
+_ALL = {"הכל", "הכול", "כולם", "כולן", "את כולם", "את הכל", "את הכול", "כל המוצרים"}
+
+
+def parse_picks(text: str, count: int) -> Optional[list[int]]:
+    """Numbers picked from a list of `count` items: '2', '1 + 2', '1 ו-3',
+    'גם 1 וגם 2', '1-3' (a range), 'הכל'. None → not an answer to the list."""
+    text = (text or "").strip().rstrip("!. ").lower()
+    if text in _ALL or (count == 1 and text in _YES):
+        return list(range(1, count + 1))
+    text = re.sub(r"(?<!\w)(?:וגם|גם|ואת|את|מספרים|מספר)(?!\w)", " ", text)
+    text = re.sub(r"(?<!\w)ו\s*[-–]?\s*(?=\d)", ",", text)     # "1 ו-2", "1 ו2"
+    text = re.sub(r"\s*[-–]\s*", "-", text.strip(" ,"))
+    if not re.fullmatch(r"\d{1,2}(?:-\d{1,2})?(?:[\s,+&/]+\d{1,2}(?:-\d{1,2})?)*", text):
+        return None
+    picks: list[int] = []
+    for start, end in re.findall(r"(\d+)(?:-(\d+))?", text):
+        low, high = sorted((int(start), int(end or start)))
+        picks += range(low, high + 1)
+    return list(dict.fromkeys(picks))
+
+
 def now_il() -> datetime:
     return datetime.now(_TZ) if _TZ else datetime.now()
 
@@ -149,7 +171,7 @@ class OwnerCommandsMixin:
         if len(products) > len(shown):
             lines.append(f"\nמוצגים {len(shown)} הראשונים. אם המוצר לא כאן, כתוב שם מדויק יותר.")
         lines.append("\nהשב *כן* לאישור, או *ביטול*." if len(shown) == 1
-                     else f"\nהשב עם מספר (1-{len(shown)}), או *ביטול*.")
+                     else "\nהשב עם מספר, או כמה יחד (למשל 1+2 או *הכל*), או *ביטול*.")
         with self._choices_lock:
             self._choices[from_number] = {
                 "ids": [p["id"] for p in shown], "resume": resume, "at": time.monotonic()}
@@ -165,33 +187,31 @@ class OwnerCommandsMixin:
                 choice = None
             if not choice:
                 return False
-            m = re.fullmatch(r"(?:מספר\s*)?(\d{1,2})\.?", text)
-            index = int(m.group(1)) if m else None
-            if len(choice["ids"]) == 1 and text.rstrip("!. ") in ("כן", "אישור", "מאשר", "מאשרת", "אוקיי", "ok"):
-                index = 1
-            valid = index is not None and 1 <= index <= len(choice["ids"])
+            picks = parse_picks(text, len(choice["ids"]))
+            valid = picks is not None and all(1 <= i <= len(choice["ids"]) for i in picks)
             # Out of range keeps the list open; anything else closes it, so an old
             # list can never swallow a number that was meant for something newer.
-            if valid or index is None:
+            if valid or picks is None:
                 self._choices.pop(from_number, None)
         if text in ("ביטול", "בטל", "לא", "cancel"):
             self.wa.send_text(from_number, "בוטל. לא שיניתי כלום.", reply_to_msg_id=message_id)
             return True
-        if index is None:
+        if picks is None:
             return False
         if not valid:
-            self.wa.send_text(from_number, f"בחר מספר בין 1 ל-{len(choice['ids'])}, או *ביטול*.",
+            self.wa.send_text(from_number, f"בחר מספרים בין 1 ל-{len(choice['ids'])}, או *ביטול*. לא שיניתי כלום.",
                               reply_to_msg_id=message_id)
             return True
-        try:
-            # Re-read: price/stock may have changed since the list was sent.
-            product = self.wc_client.get(f"products/{choice['ids'][index - 1]}")
-        except Exception as exc:
-            logger.error(f"[WA] could not load chosen product: {exc}")
-            self.wa.send_text(from_number, "⚠️ לא הצלחתי לטעון את המוצר. שלח את הפקודה שוב.",
-                              reply_to_msg_id=message_id)
-            return True
-        choice["resume"](product, message_id)
+        for index in picks:     # each product reports its own result
+            try:
+                # Re-read: price/stock may have changed since the list was sent.
+                product = self.wc_client.get(f"products/{choice['ids'][index - 1]}")
+            except Exception as exc:
+                logger.error(f"[WA] could not load chosen product: {exc}")
+                self.wa.send_text(from_number, f"⚠️ לא הצלחתי לטעון את מוצר {index}, והוא לא השתנה. נסה שוב.",
+                                  reply_to_msg_id=message_id)
+                continue
+            choice["resume"](product, message_id)
         return True
 
     # ── Routing ──────────────────────────────────────────────────
@@ -300,7 +320,7 @@ class OwnerCommandsMixin:
         if not drafts:
             self._say(from_number, "אין טיוטות שמחכות לפרסום ✅", message_id)
             return
-        self._ask_which(from_number, drafts, message_id, "📝 *טיוטות* (החדשות קודם). בחירת מספר *מפרסמת* את המוצר:")
+        self._ask_which(from_number, drafts, message_id, "📝 *טיוטות* (החדשות קודם). בחירת מספרים *מפרסמת* את המוצרים:")
 
     def _cmd_publish(self, from_number: str, name: str, message_id: str, allow_no_image: bool) -> None:
         product = self._resolve_one(from_number, name, message_id, "לפרסם")
