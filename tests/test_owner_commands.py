@@ -40,6 +40,7 @@ class FakeWC:
 
     def __init__(self):
         self.products, self.orders, self.puts = {}, [], []
+        self.searches = []
         self.media_id = 900
         self.order_query = None
 
@@ -64,7 +65,9 @@ class FakeWC:
         if "sku" in params:
             found = [p for p in found if p["sku"] == params["sku"]]
         if "search" in params:
-            found = [p for p in found if all(w in p["name"] for w in params["search"].split())]
+            self.searches.append(params["search"])
+            found = [p for p in found if all(
+                w in p["name"] + p.get("description", "") for w in params["search"].split())]
         if params.get("status") not in (None, "any"):
             found = [p for p in found if p["status"] == params["status"]]
         return [dict(p) for p in found[:params.get("per_page", 10)]]

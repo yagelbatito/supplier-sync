@@ -119,6 +119,9 @@ def build_orchestrator() -> WhatsAppOrchestrator:
         shipping_class_map=shipping_class_map,
     )
 
+    # Lets the owner bot understand free wording, not only exact commands.
+    orchestrator.ai = ai_client
+
     # Customer-facing AI interior-designer bot (runs for non-owner numbers).
     # Attached as an attribute so the webhook can route customers to it while
     # the orchestrator keeps handling owner/management messages.

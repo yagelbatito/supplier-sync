@@ -148,7 +148,8 @@ class OwnerCommandsMixin:
             lines.append(f'*{i}.* {p.get("name", "")}\n    {" · ".join(bits)}')
         if len(products) > len(shown):
             lines.append(f"\nמוצגים {len(shown)} הראשונים. אם המוצר לא כאן, כתוב שם מדויק יותר.")
-        lines.append(f"\nהשב עם מספר (1-{len(shown)}), או *ביטול*.")
+        lines.append("\nהשב *כן* לאישור, או *ביטול*." if len(shown) == 1
+                     else f"\nהשב עם מספר (1-{len(shown)}), או *ביטול*.")
         with self._choices_lock:
             self._choices[from_number] = {
                 "ids": [p["id"] for p in shown], "resume": resume, "at": time.monotonic()}
@@ -166,12 +167,14 @@ class OwnerCommandsMixin:
                 return False
             m = re.fullmatch(r"(?:מספר\s*)?(\d{1,2})\.?", text)
             index = int(m.group(1)) if m else None
+            if len(choice["ids"]) == 1 and text.rstrip("!. ") in ("כן", "אישור", "מאשר", "מאשרת", "אוקיי", "ok"):
+                index = 1
             valid = index is not None and 1 <= index <= len(choice["ids"])
             # Out of range keeps the list open; anything else closes it, so an old
             # list can never swallow a number that was meant for something newer.
             if valid or index is None:
                 self._choices.pop(from_number, None)
-        if text in ("ביטול", "בטל", "cancel"):
+        if text in ("ביטול", "בטל", "לא", "cancel"):
             self.wa.send_text(from_number, "בוטל. לא שיניתי כלום.", reply_to_msg_id=message_id)
             return True
         if index is None:
@@ -220,6 +223,8 @@ class OwnerCommandsMixin:
         elif m := _SALE_RE.match(text):
             self._cmd_sale(from_number, m.group(1).strip(), int(m.group(2)), m.group(3), message_id)
         elif text == "מבצע" or (text.startswith("מבצע ") and not text.startswith("מבצע מייל")):
+            if self._handle_free_text(from_number, text, message_id):
+                return True
             self._say(from_number, "שימוש: `מבצע <שם מוצר> <אחוז>% עד <תאריך>`\n"
                                    "למשל: `מבצע שולחן לורי 20% עד 1.1`\n"
                                    "לביטול: `בטל מבצע <שם מוצר>`", message_id)

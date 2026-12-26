@@ -29,6 +29,7 @@ from src.whatsapp.meta_client import WhatsAppClient
 from src.whatsapp.ocr_service import OcrResult, OcrService
 from src.whatsapp.owner_commands import MAX_CHOICES, OwnerCommandsMixin
 from src.whatsapp.pending_store import PendingStore
+from src.whatsapp.smart_commands import SmartCommandsMixin, _contains_all, _words
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.client import WooCommerceClient, site_access_headers
 from src.woocommerce.media_service import MediaService
@@ -43,7 +44,7 @@ logger = get_logger(__name__)
 IMAGE_DIR = "data/whatsapp_images"
 
 
-class WhatsAppOrchestrator(OwnerCommandsMixin):
+class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
     """End-to-end coordinator for the WhatsApp → WC flow.
 
     Constructed once at startup by whatsapp_listener.build_orchestrator(),
@@ -100,6 +101,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         logger.info(f"[WA] Image received: msg_id={message_id} from={from_number}")
         # A new photo starts a new subject: a later bare number is its price.
         self._clear_choice(from_number)
+        self._ctx.text = caption
         cmd = parse_command(caption) if caption else ParsedCommand()
 
         # 1. Download from Meta CDN (URLs expire in ~5min, need bearer auth)
@@ -202,6 +204,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         Otherwise, try to use the most recent pending item as fallback.
         """
         logger.info(f"[WA] Text received: msg_id={message_id} reply_to={reply_to_msg_id} body={body!r}")
+        self._ctx.text = body
 
         # Find which pending record this command refers to.
         target_msg_id: Optional[str] = None
@@ -257,6 +260,10 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
             return
 
         if not cmd.is_complete():
+            # Maybe it isn't about the photo at all ("כמה מכרנו היום").
+            if not cmd.has_manual_product_details() and not cmd.supplier \
+                    and self._handle_free_text(from_number, body, message_id):
+                return
             missing = " + ".join(cmd.missing_fields())
             self.wa.send_text(
                 from_number,
@@ -287,12 +294,13 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
 
     # ── Text commands & product lookup (no image pending) ────────
 
-    def _search_products(self, query: str, limit: int = 5) -> list[dict]:
+    def _search_products(self, query: str, limit: int = 5, fields: str = "") -> list[dict]:
         if not query:
             return []
         try:
             return self.wc_client.get(
-                "products", params={"search": query, "per_page": limit, "status": "any"}
+                "products", params={"search": query, "per_page": limit, "status": "any",
+                                    **({"_fields": fields} if fields else {})}
             ) or []
         except Exception as exc:
             logger.error(f"[WA] product search failed: {exc}")
@@ -321,6 +329,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         "♻️ *ניקוי מטמון* — `נקה מטמון <שם>`\n"
         "✉️ *מייל דיוור/מבצע* — `דיוור`\n"
         "🛒 *הצעות עגלה* — `הוסף להצעות העגלה <שם/קישור> ב-20%` · `הסר מהצעות העגלה <שם>` · `מה יש בהצעות העגלה?`\n\n"
+        "💬 אפשר גם לכתוב חופשי, למשל: `תוריד את שולחן לורי ל-900`. אבקש אישור לפני שינוי.\n"
         "אם כמה מוצרים מתאימים לשם, אשלח רשימה ממוספרת ותבחר מספר.\n"
         "הקלד *תפריט* בכל רגע כדי לראות שוב את הרשימה."
     )
@@ -590,13 +599,14 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
                 self._cmd_mail_link(from_number, message_id)
                 return
         # management: mark out of stock + draft
+        # (whole words only: "מכרתי"/"אזלו"/"מחקתי" must not be cut in the middle)
         for kw in ("אזל", "נגמר", "מכר", "מכרתי", "אין במלאי", "נמכר"):
-            if text.startswith(kw):
+            if re.match(kw + r"(?!\w)", text):
                 self._cmd_out_of_stock(from_number, text[len(kw):].strip(" :,-–\t"), message_id)
                 return
         # management: delete (to trash — reversible)
         for kw in ("מחק", "תמחק", "הסר"):
-            if text.startswith(kw):
+            if re.match(kw + r"(?!\w)", text):
                 self._cmd_delete(from_number, text[len(kw):].strip(" :,-–\t"), message_id)
                 return
         # management: shipping class — "משלוח <שם> קטן/בינוני/גדול"
@@ -628,12 +638,36 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         q = q.strip(" :?,-–\t").rstrip("?").strip()
         self._query_products(from_number, q, message_id)
 
-    def _query_products(self, from_number: str, query: str, message_id: str) -> None:
-        results = self._search_products(query, limit=3)
+    def _query_products(self, from_number: str, query: str, message_id: str,
+                        understood: bool = False) -> None:
+        """Show matching products. Text that names no product is first read as a
+        free-wording request (unless it already was: understood=True)."""
+        words = _words(query)
+        results = [p for p in self._search_products(" ".join(words) or query, limit=10)
+                   if _contains_all(p.get("name", ""), words)][:3]
+        by_sku = None if results else self._find_by_sku(query)
+        if by_sku:
+            results = [by_sku]
+        if not results and not understood \
+                and self._handle_free_text(from_number, getattr(self._ctx, "text", query), message_id):
+            return
         if not results:
-            self.wa.send_text(from_number, f'🔍 לא נמצא מוצר בשם "{query}".', reply_to_msg_id=message_id)
+            similar, _ = self._find_products(query, limit=MAX_CHOICES)
+            if similar:
+                self._ask_which(
+                    from_number, similar, message_id, f'🔍 לא מצאתי בדיוק "{query}". אולי התכוונת ל:',
+                    resume=lambda p, reply_id: self._show_products(from_number, [p]))
+                return
+            self.wa.send_text(
+                from_number,
+                f'🤔 לא הבנתי, וגם לא מצאתי מוצר שדומה ל"{query}".\n'
+                "אפשר לכתוב בחופשיות, למשל: `תוריד את שולחן לורי ל-900`, או *תפריט*.",
+                reply_to_msg_id=message_id)
             return
         self.wa.send_text(from_number, f'🔍 נמצאו {len(results)} תוצאות עבור "{query}":', reply_to_msg_id=message_id)
+        self._show_products(from_number, results)
+
+    def _show_products(self, from_number: str, results: list) -> None:
         for p in results:
             price = p.get("price") or p.get("regular_price") or "?"
             stock = "✅ במלאי" if p.get("stock_status") == "instock" else "❌ אזל מהמלאי"
@@ -681,9 +715,18 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         by_sku = self._find_by_sku(query)
         if by_sku:
             return by_sku
-        results = self._search_products(query, limit=MAX_CHOICES + 1)
+        results, exact = self._find_products(query, limit=MAX_CHOICES + 1)
+        if not results:
+            # Every word may be misspelled: let the AI fix the name, then retry.
+            fixed = str((self._interpret(getattr(self._ctx, "text", query)) or {}).get("product") or "").strip()
+            if fixed and fixed != query:
+                results, exact = self._find_products(fixed, limit=MAX_CHOICES + 1)[0], False
         if not results:
             self.wa.send_text(from_number, f'🔍 לא נמצא מוצר בשם "{query}".', reply_to_msg_id=message_id)
+            return None
+        if not exact:   # only similar: never act without the owner's OK
+            self._ask_which(from_number, results, message_id,
+                            f'🔍 לא מצאתי בדיוק "{query}". לאיזה מוצר התכוונת {verb}?', resume)
             return None
         if len(results) == 1:
             return results[0]
@@ -814,6 +857,8 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         parts = args.rsplit(None, 1)
         size = parts[-1] if parts else ""
         if len(parts) < 2 or size not in self._SHIP:
+            if self._handle_free_text(from_number, getattr(self._ctx, "text", ""), message_id):
+                return
             self.wa.send_text(
                 from_number,
                 "שימוש: `משלוח <שם מוצר> קטן/בינוני/גדול/חריג`\nלמשל: `משלוח שולחן לורי חריג`",
