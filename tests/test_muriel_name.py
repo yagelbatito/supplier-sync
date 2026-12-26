@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 
 import muriel_erase_name as tool
-from src.suppliers.muriel_name import _REF, erase_name, erase_name_bytes, find_name
+from src.suppliers.muriel_name import _REFS, erase_name, erase_name_bytes, find_name
 
 
-def photo(name=True, width=600, name_width=240):
+def photo(name=True, width=600, name_width=240, typeface=0):
     img = np.full((600, 600, 3), 255, np.uint8)
     if name:
-        ref = cv2.imread(str(_REF))
+        ref = cv2.imread(str(_REFS[typeface]))
         ref = cv2.resize(ref, (name_width, round(ref.shape[0] * name_width / ref.shape[1])))
         x = (600 - name_width) // 2
         img[30:30 + ref.shape[0], x:x + name_width] = ref
@@ -26,9 +26,10 @@ def jpg(img):
     return cv2.imencode(".jpg", img)[1].tobytes()
 
 
+@pytest.mark.parametrize("typeface", [0, 1])
 @pytest.mark.parametrize("width,name_width", [(300, 240), (600, 240), (1500, 240), (600, 140), (600, 400)])
-def test_name_is_erased_and_the_rest_is_untouched(width, name_width):
-    before = photo(width=width, name_width=name_width)
+def test_name_is_erased_and_the_rest_is_untouched(width, name_width, typeface):
+    before = photo(width=width, name_width=name_width, typeface=typeface)
     after = erase_name(before)
     k = width / 600
     assert after[:round(80 * k)].min() > 200
@@ -54,18 +55,14 @@ class Store:
         self.puts.append(data)
 
 
-PRODUCT = {"id": 1, "sku": "MUR-p1", "name": "מתלה", "meta_data": [],
-           "images": [{"id": 5, "src": "named"}, {"id": 6, "src": "plain"}]}
+def product(photo_name="p0172.webp"):
+    return {"id": 1, "sku": "MUR-p0172", "name": "מתלה", "meta_data": [],
+            "images": [{"id": 5, "src": f"https://store/wp-content/{photo_name}"}, {"id": 6, "src": "x"}]}
 
 
-def cleaned():
-    files = {"named": jpg(photo()), "plain": jpg(photo(name=False))}
-    return tool.clean_images(PRODUCT, files.get)
-
-
-def test_only_the_named_photo_is_swapped_and_originals_are_remembered():
+def test_main_photo_is_swapped_and_originals_are_remembered():
     store = Store()
-    tool.apply_to_product(store, PRODUCT, cleaned())
+    tool.apply_to_product(store, product(), b"new")
     assert [i["id"] for i in store.puts[0]["images"]] == [77, 6]
     assert json.loads(store.puts[0]["meta_data"][0]["value"]) == [5, 6]
 
@@ -73,8 +70,15 @@ def test_only_the_named_photo_is_swapped_and_originals_are_remembered():
 def test_refused_upload_leaves_the_product_as_is():
     store = Store(upload=None)
     with pytest.raises(RuntimeError):
-        tool.apply_to_product(store, PRODUCT, cleaned())
+        tool.apply_to_product(store, product(), b"new")
     assert store.puts == []
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("p0172.webp", True), ("p0172-1.webp", True), ("mur-p0172-clean.jpg", True), ("mur-p0172-clean-1.jpg", True),
+    ("IMG_1234.jpg", False), ("p0173.webp", False)])
+def test_photos_the_owner_replaced_are_not_touched(name, expected):
+    assert tool.is_supplier_photo(product(name)) is expected
 
 
 def test_preview_sheet(tmp_path, monkeypatch):
