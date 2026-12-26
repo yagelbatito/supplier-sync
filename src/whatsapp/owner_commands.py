@@ -50,7 +50,9 @@ _PAID = {"processing", "completed"}
 _HIDDEN_ORDER_STATUSES = {"checkout-draft", "auto-draft", "trash"}
 
 _IMAGE_RE = re.compile(r"^(?:הוסף\s+)?תמונה(?:\s*:\s*|\s+)(.+)$", re.S)
-_ORDER_RE = re.compile(r"^הזמנה\s*#?\s*(\d+)$")
+_ORDER_RE = re.compile(r"^הזמנה\s*#?\s*(\d{1,8})$")
+# "הזמנה דנה כהן" / "הזמנות של דנה" / "הזמנות 050-1234567" (checked after the two others)
+_CUSTOMER_RE = re.compile(r"^(?:כל\s+ה?)?הזמנ(?:ה|ות)\s+(?:של\s+)?(?:ה?לקוח(?:ה)?\s+)?(.+)$")
 _ORDERS_RE = re.compile(r"^הזמנות(?:\s+(היום|אתמול))?$")
 _SUMMARY_RE = re.compile(r"^סיכום(?:\s+(?:יומי|היום|(אתמול)))?$")
 _SALE_RE = re.compile(
@@ -231,7 +233,7 @@ class OwnerCommandsMixin:
         text = (text or "").strip()
         if text in ("תפריט", "עזרה", "פקודות"):
             return True
-        if any(r.match(text) for r in (_ORDER_RE, _ORDERS_RE, _SUMMARY_RE, _SALE_RE,
+        if any(r.match(text) for r in (_ORDER_RE, _ORDERS_RE, _CUSTOMER_RE, _SUMMARY_RE, _SALE_RE,
                                        _SALE_CANCEL_RE, _PUBLISH_RE, _DRAFTS_RE, _RELEASE_RE)):
             return True
         return bool(_EDIT_RE.match(text)) and len(_DETAIL_KEYS_RE.findall(text)) <= 1
@@ -247,6 +249,8 @@ class OwnerCommandsMixin:
             self._cmd_order(from_number, m.group(1), message_id)
         elif m := _ORDERS_RE.match(text):
             self._cmd_orders(from_number, m.group(1) or "", message_id)
+        elif m := _CUSTOMER_RE.match(text):
+            self._cmd_customer_orders(from_number, m.group(1).strip(), message_id)
         elif m := _SUMMARY_RE.match(text):
             self._cmd_summary(from_number, bool(m.group(1)), message_id)
         elif m := _SALE_CANCEL_RE.match(text):
@@ -495,6 +499,77 @@ class OwnerCommandsMixin:
         if when:
             paid = sum(_num(o.get("total")) for o in orders if o.get("status") in _PAID)
             lines.append(f'\nסה"כ שולם: *{_money(paid)} ₪*')
+        lines.append("\nלפרטים: `הזמנה <מספר>`")
+        self._say(from_number, "\n".join(lines), message_id)
+
+    def _search_customer_orders(self, query: str) -> list:
+        """Orders whose customer matches a name, phone or email, newest first.
+
+        The store's search also looks at addresses, so results are checked
+        against the customer's own details."""
+        digits = re.sub(r"\D", "", query)
+        by_phone = len(digits) >= 7 and not re.search(r"[^\W\d_]", query)
+        words = query.lower().split()
+
+        def matches(order: dict) -> bool:
+            b, s = order.get("billing") or {}, order.get("shipping") or {}
+            if by_phone:
+                return digits[-9:] in re.sub(r"\D", "", b.get("phone") or "")
+            who = " ".join(str(x or "") for x in (
+                b.get("first_name"), b.get("last_name"), b.get("company"), b.get("email"),
+                s.get("first_name"), s.get("last_name"))).lower()
+            return all(w in who for w in words)
+
+        # The full name first; then a single word, for "כהן דנה" or a nickname.
+        # For phones, the last 7 digits match 052-…, 052… and +97252… alike.
+        if by_phone:
+            searches = [digits[-7:]]
+        else:
+            searches = [query] if len(words) < 2 else [query, max(words, key=len)]
+        for text in searches:
+            found = [o for o in self.wc_client.get("orders", params={"search": text, "per_page": 100})
+                     if o.get("status") not in _HIDDEN_ORDER_STATUSES and matches(o)]
+            if found:
+                return found
+        return []
+
+    def _cmd_customer_orders(self, from_number: str, query: str, message_id: str,
+                             understood: bool = False) -> None:
+        if not self._may_see_orders(from_number, message_id):
+            return
+        try:
+            orders = self._search_customer_orders(query)
+        except Exception as exc:
+            logger.error(f"[WA] customer orders failed: {exc}")
+            self._say(from_number, "⚠️ לא הצלחתי לחפש הזמנות. נסה שוב.", message_id)
+            return
+        if not orders:
+            # Maybe a typo, or not a name at all ("הזמנות מאתמול בערב").
+            if not understood and self._handle_free_text(from_number, getattr(self._ctx, "text", query), message_id):
+                return
+            self._say(from_number, f'🔍 לא מצאתי הזמנות של "{query}".\n'
+                                   "אפשר לחפש לפי שם, חלק מהשם או טלפון.", message_id)
+            return
+        # Several people can share a name: list each one separately.
+        customers: dict[str, list] = {}
+        for o in orders:
+            b = o.get("billing") or {}
+            phone = re.sub(r"\D", "", b.get("phone") or "")[-9:]
+            customers.setdefault(phone or (b.get("email") or "").lower() or self._customer_name(o), []).append(o)
+        lines = [f'🧾 *הזמנות של "{query}"* ({len(orders)})']
+        if len(customers) > 1:
+            lines.append(f"נמצאו {len(customers)} לקוחות מתאימים.")
+        for theirs in customers.values():
+            phone = (theirs[0].get("billing") or {}).get("phone")
+            lines.append(f"\n👤 *{self._customer_name(theirs[0])}*" + (f" · {phone}" if phone else ""))
+            for o in theirs[:20]:
+                day = "/".join(reversed(str(o.get("date_created") or "")[:10].split("-")))
+                lines.append(f"*#{o.get('number') or o.get('id')}* · {day} · {_money(o.get('total'))} ₪ · "
+                             f"{_STATUS_HE.get(o.get('status'), o.get('status'))}")
+            if len(theirs) > 20:
+                lines.append(f"…ועוד {len(theirs) - 20}")
+            paid = sum(_num(o.get("total")) for o in theirs if o.get("status") in _PAID)
+            lines.append(f'סה"כ שולם: *{_money(paid)} ₪*')
         lines.append("\nלפרטים: `הזמנה <מספר>`")
         self._say(from_number, "\n".join(lines), message_id)
 

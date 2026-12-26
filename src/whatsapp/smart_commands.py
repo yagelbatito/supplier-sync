@@ -31,7 +31,7 @@ _SIZES = {"קטן", "בינוני", "גדול", "חריג"}
 _SYSTEM = """אתה מפענח הודעות וואטסאפ של בעל חנות רהיטים ומחזיר JSON בלבד. אינך מבצע דבר ואינך משיב לשאלות.
 ההודעה עשויה לכלול שגיאות כתיב, אותיות חסרות וסלנג.
 
-שדות: action, product, value, percent, until, size, text, old, day
+שדות: action, product, customer, value, percent, until, size, text, old, day
 action הוא אחד מאלה:
 set_price - קביעת מחיר סופי (value)
 set_stock - קביעת כמות במלאי (value)
@@ -54,6 +54,7 @@ lookup - שאלה על מוצר: מחיר, מלאי, קישור
 sku - שאלה על מק"ט
 drafts - רשימת טיוטות
 orders - רשימת הזמנות (day: today/yesterday/recent)
+customer_orders - הזמנות של לקוח מסוים (customer = שם או טלפון, בלי "של" ובלי אות יחס, אחרי תיקון שגיאות כתיב)
 order - פרטי הזמנה אחת (value = מספר ההזמנה)
 summary - כמה מכרנו, סיכום (day: today/yesterday)
 menu - בקשת עזרה או תפריט
@@ -259,6 +260,8 @@ class SmartCommandsMixin:
             self._cmd_drafts(from_number, message_id)
         elif action == "orders":
             self._cmd_orders(from_number, day, message_id)
+        elif action == "customer_orders" and str(intent.get("customer") or "").strip():
+            self._cmd_customer_orders(from_number, str(intent["customer"]).strip(), message_id, understood=True)
         elif action == "order" and _number(intent.get("value")):
             self._cmd_order(from_number, str(int(_number(intent["value"]))), message_id)
         elif action == "summary":

@@ -162,3 +162,11 @@ def test_free_text_while_photo_waits(bot):  # noqa: F811
     understand(bot, action="new_product")
     assert "חסר" in say(bot, "שולחן אלון 4900")
     assert bot.store.list_pending()
+
+
+def test_misspelled_customer_name(bot):  # noqa: F811
+    bot.wc_client.orders = [order(5)]
+    understand(bot, action="customer_orders", customer="דנה כהן")
+    assert "#5" in say(bot, "הזמנות דנא כוהן")
+    ai = understand(bot, action="customer_orders", customer="משה")
+    assert "לא מצאתי" in say(bot, "הזמנות מושה") and ai.calls == 1

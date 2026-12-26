@@ -60,7 +60,9 @@ class FakeWC:
                     return dict(item)
             raise WooCommerceError(f"GET {endpoint} -> 404: x")
         if kind == "orders":
-            return self.orders[:params["per_page"]]
+            text = params.get("search", "")
+            return [o for o in self.orders if text in " ".join(
+                str(v) for v in o["billing"].values())][:params["per_page"]]
         found = list(self.products.values())
         if "sku" in params:
             found = [p for p in found if p["sku"] == params["sku"]]
@@ -411,3 +413,48 @@ def test_release_restores_supplier_price(bot):
     assert "839" in say(bot, "שחרר את המחיר של ספה")
     assert bot.wc_client.puts[-1] == (1, {"regular_price": "839"})
     assert bot.wc_client.locks[1] == {"smadar_price_lock": "no", "smadar_hidden_lock": "no"}
+
+
+# ── orders of one customer ──
+
+def person(first, last, phone, city="חיפה"):
+    return {"first_name": first, "last_name": last, "phone": phone, "city": city}
+
+
+@pytest.fixture
+def customers(bot):
+    bot.wc_client.orders = [
+        order(9, billing=person("דנה", "כהן", "050-1111111")),
+        order(8, "cancelled", billing=person("דנה", "כהן", "0501111111")),
+        order(7, billing=person("דנה", "לוי", "052-2222222")),
+        order(6, billing=person("רון", "אבני", "053-3333333", city="רחוב דנה כהן")),
+    ]
+    return bot
+
+
+@pytest.mark.parametrize("text", ["הזמנה דנה כהן", "הזמנות של דנה כהן", "הזמנות כהן דנה", "כל ההזמנות של דנה כהן"])
+def test_customer_orders_by_name(customers, text):
+    out = say(customers, text)
+    assert "#9" in out and "#8" in out and "#7" not in out and "#6" not in out
+    assert "שולם: *100 ₪*" in out and "26/12/2026" in out
+
+
+def test_same_first_name_is_split_by_customer(customers):
+    out = say(customers, "הזמנות דנה")
+    assert "2 לקוחות" in out and out.count("👤") == 2 and "#6" not in out
+
+
+@pytest.mark.parametrize("phone", ["052-2222222", "0522222222", "+972522222222"])
+def test_customer_orders_by_phone(customers, phone):
+    assert "#7" in say(customers, f"הזמנות {phone}") and "#9" not in customers.wa.last
+
+
+def test_customer_orders_not_found_and_not_for_strangers(customers, monkeypatch):
+    assert "לא מצאתי" in say(customers, "הזמנה משה")
+    assert "מנהלים" in say(customers, "הזמנה דנה כהן", sender="972500000009")
+
+
+def test_existing_order_commands_unchanged(customers):
+    assert "הזמנה #9" in say(customers, "הזמנה 9")
+    assert "האחרונות" in say(customers, "הזמנות")
+    assert "הזמנות היום" in say(customers, "הזמנות היום")
