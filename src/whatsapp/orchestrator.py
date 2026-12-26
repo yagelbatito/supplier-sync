@@ -30,7 +30,7 @@ from src.whatsapp.ocr_service import OcrResult, OcrService
 from src.whatsapp.owner_commands import MAX_CHOICES, OwnerCommandsMixin
 from src.whatsapp.pending_store import PendingStore
 from src.woocommerce.category_service import CategoryService
-from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.client import WooCommerceClient, site_access_headers
 from src.woocommerce.media_service import MediaService
 from src.woocommerce.product_service import ProductService
 
@@ -362,14 +362,16 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         the matching PHP snippet on the site. Fails quietly so a write is never
         lost just because the purge route is missing or the cache plugin is off."""
         import os as _os
+
         import requests
         key = (_os.getenv("BOT_ADMIN_KEY") or _os.getenv("CATEGORY_TOOL_KEY")
                or _os.getenv("WHATSAPP_VERIFY_TOKEN") or "").strip()
         try:
             r = requests.post(self._store_base() + self.SMADAR_PURGE_PATH,
                               json={"key": key},
-                              headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-                              timeout=25, verify=False)
+                              headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json",
+                                       **site_access_headers()},
+                              timeout=25, verify=False, allow_redirects=False)
             if r.status_code == 200:
                 return True
             logger.warning(f"[WA] purge route returned {r.status_code}")
@@ -383,8 +385,9 @@ class WhatsAppOrchestrator(OwnerCommandsMixin):
         import requests
         try:
             r = requests.get(self._store_base() + self.SMADAR_OFFERS_PATH,
-                             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-                             timeout=25)
+                             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json",
+                                      **site_access_headers()},
+                             timeout=25, allow_redirects=False)
             if r.status_code == 200:
                 return r.json()
         except Exception as exc:

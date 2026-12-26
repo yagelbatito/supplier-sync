@@ -1,5 +1,6 @@
 ﻿"""WooCommerce REST API client."""
 import base64
+import os
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -11,6 +12,26 @@ from src.core.logger import get_logger
 logger = get_logger(__name__)
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+ACCESS_HEADER = "X-Smadar-Access"
+
+
+def site_access_headers() -> dict:
+    """Header that lets our own jobs through the store's firewall.
+
+    The value is the SITE_ACCESS_TOKEN env var; unset → no header. Send it to
+    the store only, never to supplier sites."""
+    token = os.getenv("SITE_ACCESS_TOKEN", "").strip()
+    return {ACCESS_HEADER: token} if token else {}
+
+
+class _StoreSession(requests.Session):
+    """Drops the access header if the store redirects to another host."""
+
+    def rebuild_auth(self, prepared_request, response):
+        super().rebuild_auth(prepared_request, response)
+        if self.should_strip_auth(response.request.url, prepared_request.url):
+            prepared_request.headers.pop(ACCESS_HEADER, None)
+
 
 class WooCommerceClient:
     def __init__(self, url, consumer_key, consumer_secret,
@@ -27,10 +48,10 @@ class WooCommerceClient:
         retry = Retry(total=3, backoff_factor=0.5,
                       status_forcelist=(429, 500, 502, 503, 504),
                       allowed_methods=frozenset(["GET", "POST", "PUT", "DELETE"]))
-        self._session = requests.Session()
+        self._session = _StoreSession()
         self._session.mount("https://", HTTPAdapter(max_retries=retry))
         self._session.mount("http://", HTTPAdapter(max_retries=retry))
-        self._session.headers.update({"User-Agent": UA})
+        self._session.headers.update({"User-Agent": UA, **site_access_headers()})
 
     def _p(self, extra=None):
         p = {"consumer_key": self._key, "consumer_secret": self._secret}
