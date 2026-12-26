@@ -27,6 +27,7 @@ from src.core.constants import (META_CALCULATED_PRICE, META_LAST_PRICE_UPDATE,
                                  META_ORIGINAL_PRICE, META_SUPPLIER_NAME)
 from src.core.utils import now_iso
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.owner_lock import META_PRICE_LOCK, is_locked
 
 SUPPLIER = "M.M.S"
 APPLY = "--apply" in sys.argv
@@ -73,7 +74,7 @@ def main():
                           wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=not APPLY)
 
     stats = {"scanned": 0, "mms": 0, "repriced": 0, "unchanged": 0, "no_source": 0,
-             "excluded": 0, "override": 0, "failed": 0}
+             "excluded": 0, "owner_locked": 0, "override": 0, "failed": 0}
     page = 1
     while True:
         batch = None
@@ -94,6 +95,9 @@ def main():
             # pulled from sale → don't touch its price while excluded
             if _excluded(sku):
                 stats["excluded"] += 1
+                continue
+            if is_locked(p, META_PRICE_LOCK):   # price set by the owner in the bot
+                stats["owner_locked"] += 1
                 continue
             # fixed-price override (OCR banner was wrong) wins over banner x mult
             ov = PRICE_OVERRIDES.get(sku)

@@ -33,6 +33,7 @@ from src.whatsapp.smart_commands import SmartCommandsMixin, _contains_all, _word
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.client import WooCommerceClient, site_access_headers
 from src.woocommerce.media_service import MediaService
+from src.woocommerce.owner_lock import META_HIDDEN_LOCK, META_PRICE_LOCK, is_locked, lock_meta
 from src.woocommerce.product_service import ProductService
 
 logger = get_logger(__name__)
@@ -316,6 +317,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
         "🧾 *הזמנות* — `הזמנות היום` · `הזמנות אתמול` · `הזמנה <מספר>`\n"
         "📊 *סיכום* — `סיכום` · `סיכום אתמול`\n"
         "🏷️ *מבצע זמני* — `מבצע <שם> 20% עד 1.1` · `בטל מבצע <שם>`\n"
+        "🔓 *חזרה למחיר הספק* — `שחרר <שם>`\n"
         "🔍 *בדיקת מחיר* — `<שם מוצר>`\n"
         "🔖 *מק\"ט* — `מקט <שם>`\n"
         "💰 *עדכון מחיר* — `מחיר <שם> <מחיר>`\n"
@@ -674,6 +676,8 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
             caption = f"🪑 {p.get('name','')}\n💰 {price} ₪  |  {stock}"
             if p.get("status") != "publish":
                 caption += f"\n⚠️ סטטוס: {p.get('status')}"
+            if is_locked(p, META_PRICE_LOCK):
+                caption += "\n🔒 המחיר נעול (הסנכרון לא משנה אותו)"
             if p.get("permalink"):
                 caption += f"\n🔗 {p['permalink']}"
             imgs = p.get("images") or []
@@ -742,9 +746,10 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
         if not p:
             return
         try:
-            self.wc_client.put(f"products/{p['id']}", {"stock_status": "outofstock", "status": "draft"})
+            self.wc_client.put(f"products/{p['id']}", {"stock_status": "outofstock", "status": "draft",
+                                 "meta_data": [lock_meta(META_HIDDEN_LOCK, True)]})
             self._purge_site()
-            self.wa.send_text(from_number, f'📦 "{p.get("name","")}" סומן כ*אזל מהמלאי* והורד לטיוטה.', reply_to_msg_id=message_id)
+            self.wa.send_text(from_number, f'📦 "{p.get("name","")}" סומן כ*אזל מהמלאי* והורד לטיוטה.\n🔒 הסנכרון לא יחזיר אותו לאתר.', reply_to_msg_id=message_id)
         except Exception as exc:
             logger.error(f"[WA] out-of-stock failed: {exc}")
             self.wa.send_text(from_number, "⚠️ נכשל עדכון המוצר. נסה שוב.", reply_to_msg_id=message_id)
@@ -754,6 +759,8 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
         if not p:
             return
         try:
+            # Lock first: syncs restore supplier products they find in the trash.
+            self.wc_client.put(f"products/{p['id']}", {"meta_data": [lock_meta(META_HIDDEN_LOCK, True)]})
             self.wc_client.delete(f"products/{p['id']}", params={"force": "false"})
             self.wa.send_text(from_number, f'🗑️ "{p.get("name","")}" הועבר לפח (ניתן לשחזור באתר).', reply_to_msg_id=message_id)
         except Exception as exc:
@@ -771,9 +778,10 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
             return
         val = str(int(price)) if price == int(price) else str(price)
         try:
-            self.wc_client.put(f"products/{p['id']}", {"regular_price": val})
+            self.wc_client.put(f"products/{p['id']}", {
+                "regular_price": val, "meta_data": [lock_meta(META_PRICE_LOCK, True)]})
             self._purge_site()
-            self.wa.send_text(from_number, f'💰 "{p.get("name","")}" → {val} ₪ ✅', reply_to_msg_id=message_id)
+            self.wa.send_text(from_number, f'💰 "{p.get("name","")}" → {val} ₪ ✅\n🔒 הסנכרון לא ישנה את המחיר.', reply_to_msg_id=message_id)
         except Exception as exc:
             logger.error(f"[WA] price update failed: {exc}")
             self.wa.send_text(from_number, "⚠️ עדכון המחיר נכשל. נסה שוב.", reply_to_msg_id=message_id)
@@ -793,6 +801,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
                 "manage_stock": True,
                 "stock_quantity": qty,
                 "stock_status": "instock" if qty > 0 else "outofstock",
+                "meta_data": [lock_meta(META_HIDDEN_LOCK, qty == 0)],
             })
             self._purge_site()
         except Exception as exc:
@@ -1116,7 +1125,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
                     images_payload = self._existing_images_payload(existing)
                 self.product_svc.update(
                     wc_id, product, category_ids, images_payload,
-                    shipping_class=shipping_class,
+                    shipping_class=shipping_class, by_owner=True,
                 )
                 action = "updated"
             else:

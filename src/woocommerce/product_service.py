@@ -24,6 +24,7 @@ from src.core.constants import (
     META_YOAST_TITLE,
     STATUS_DRAFT,
     STATUS_PUBLISH,
+    STOCK_IN,
     STOCK_OUT,
 )
 from src.core.logger import get_logger
@@ -31,6 +32,7 @@ from src.core.utils import now_iso
 from src.models.product import SupplierProduct
 from src.pricing.price_calculator import format_price
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.owner_lock import META_HIDDEN_LOCK, META_PRICE_LOCK, is_locked, meta_value
 
 logger = get_logger(__name__)
 
@@ -151,13 +153,37 @@ class ProductService:
         logger.info(f"Created WC product ID={result.get('id')} SKU={product.sku}")
         return result
 
-    def update(self, wc_id: int, product: SupplierProduct, category_ids: list[int], images_payload: list[dict], shipping_class: str = "") -> dict:
+    def _lock_state(self, wc_id: int) -> dict:
+        """The product's current meta. Read fresh, never from the SKU cache: a
+        sync runs for hours and the owner may lock a product meanwhile. If the
+        read fails we raise, rather than risk overwriting the owner's decision."""
+        return self._client.get(f"products/{wc_id}", params={"_fields": "id,meta_data"})
+
+    def is_hidden_by_owner(self, wc_id: int) -> bool:
+        return is_locked(self._lock_state(wc_id), META_HIDDEN_LOCK)
+
+    def is_price_locked(self, wc_id: int) -> bool:
+        return is_locked(self._lock_state(wc_id), META_PRICE_LOCK)
+
+    def update(self, wc_id: int, product: SupplierProduct, category_ids: list[int], images_payload: list[dict],
+               shipping_class: str = "", by_owner: bool = False) -> dict:
         payload = self._build_update_payload(product, category_ids, images_payload, shipping_class=shipping_class)
+        if not by_owner:
+            state = self._lock_state(wc_id)
+            if is_locked(state, META_PRICE_LOCK):
+                payload.pop("regular_price", None)
+            if is_locked(state, META_HIDDEN_LOCK):
+                payload.pop("status", None)
+                payload.pop("stock_status", None)
         result = self._client.put(f"products/{wc_id}", payload)
         logger.info(f"Updated WC product ID={wc_id} SKU={product.sku}")
         return result
 
     def update_price_only(self, wc_id: int, product: SupplierProduct) -> dict:
+        state = self._lock_state(wc_id)
+        locked = is_locked(state, META_PRICE_LOCK)
+        if locked and str(meta_value(state, META_CALCULATED_PRICE)) == format_price(product.calculated_price):
+            return state
         payload = {
             "regular_price": format_price(product.calculated_price),
             "meta_data": [
@@ -167,9 +193,13 @@ class ProductService:
                 {"key": META_LAST_SYNC_DATE, "value": now_iso()},
             ],
         }
+        if locked:      # only record the supplier's price, for a later release
+            payload.pop("regular_price")
         return self._client.put(f"products/{wc_id}", payload)
 
     def update_stock_only(self, wc_id: int, stock_status: str) -> dict:
+        if stock_status == STOCK_IN and self.is_hidden_by_owner(wc_id):
+            return {}
         payload = {
             "stock_status": stock_status,
             "meta_data": [
@@ -184,6 +214,8 @@ class ProductService:
         return self._client.put(f"products/{wc_id}", {"status": STATUS_DRAFT})
 
     def set_publish(self, wc_id: int) -> dict:
+        if self.is_hidden_by_owner(wc_id):
+            return {}
         return self._client.put(f"products/{wc_id}", {"status": STATUS_PUBLISH})
 
     def set_out_of_stock(self, wc_id: int) -> dict:

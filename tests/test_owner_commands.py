@@ -40,7 +40,7 @@ class FakeWC:
 
     def __init__(self):
         self.products, self.orders, self.puts = {}, [], []
-        self.searches = []
+        self.searches, self.locks = [], {}
         self.media_id = 900
         self.order_query = None
 
@@ -80,8 +80,16 @@ class FakeWC:
 
     def put(self, endpoint, data):
         pid = int(endpoint.split("/")[1])
-        self.puts.append((pid, data))
-        self.products[pid].update(data)
+        meta = [m for m in data.get("meta_data", []) if m["key"].endswith("_lock")]
+        self.locks.setdefault(pid, {}).update({m["key"]: m["value"] for m in meta})
+        shown = {k: v for k, v in data.items() if k != "meta_data"}
+        other = [m for m in data.get("meta_data", []) if m not in meta]
+        if other:
+            shown["meta_data"] = other
+        if shown:
+            self.puts.append((pid, shown))
+        stored = {m["key"]: m for m in self.products[pid].get("meta_data", []) + data.get("meta_data", [])}
+        self.products[pid].update({**data, "meta_data": list(stored.values())})
         return dict(self.products[pid])
 
     def delete(self, endpoint, params=None):
@@ -374,3 +382,32 @@ def test_menu_lists_new_commands(bot):
     menu = say(bot, "תפריט")
     assert all(w in menu for w in ("טיוטות", "הזמנות היום", "סיכום", "מבצע זמני", "תמונה למוצר קיים"))
     assert len(menu) < 4096
+
+
+# ── owner locks ──
+
+def test_commands_lock_and_unlock(bot):
+    bot.wc_client.add(1, "ספה")
+    locks = bot.wc_client.locks
+    assert "🔒" in say(bot, "מחיר ספה 990")
+    assert locks[1] == {"smadar_price_lock": "yes"}
+    assert "נעול" in say(bot, "ספה")
+    say(bot, "אזל ספה")
+    assert locks[1]["smadar_hidden_lock"] == "yes"
+    say(bot, "פרסם ספה")
+    assert locks[1]["smadar_hidden_lock"] == "no"
+    say(bot, "מלאי ספה 0")
+    assert locks[1]["smadar_hidden_lock"] == "yes"
+    say(bot, "מלאי ספה 4")
+    assert locks[1] == {"smadar_price_lock": "yes", "smadar_hidden_lock": "no"}
+    say(bot, "מחק ספה")
+    assert locks[1]["smadar_hidden_lock"] == "yes"
+
+
+def test_release_restores_supplier_price(bot):
+    bot.wc_client.add(1, "ספה", meta_data=[{"key": "calculated_store_price", "value": "839"}])
+    assert "לא נעול" in say(bot, "שחרר ספה")
+    say(bot, "מחיר ספה 990")
+    assert "839" in say(bot, "שחרר את המחיר של ספה")
+    assert bot.wc_client.puts[-1] == (1, {"regular_price": "839"})
+    assert bot.wc_client.locks[1] == {"smadar_price_lock": "no", "smadar_hidden_lock": "no"}

@@ -24,6 +24,7 @@ load_dotenv()
 import hcraft_common as H
 from src.core.config_loader import load_app_settings
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.owner_lock import META_HIDDEN_LOCK, is_locked
 
 APPLY = "--apply" in sys.argv
 
@@ -45,7 +46,7 @@ def main():
             sku = f"{H.SKU_PREFIX}-{rep['id']}"
             stats["checked"] += 1
             try:
-                found = wc.get("products", params={"sku": sku, "_fields": "id,type,stock_status,manage_stock"})
+                found = wc.get("products", params={"sku": sku, "_fields": "id,type,stock_status,manage_stock,meta_data"})
             except Exception:
                 found = None
             if not found:
@@ -53,7 +54,7 @@ def main():
                 continue
             prod = found[0]
             pid = prod["id"]
-            if prod.get("manage_stock"):
+            if prod.get("manage_stock") or is_locked(prod, META_HIDDEN_LOCK):
                 stats["own_qty"] += 1
                 continue
 

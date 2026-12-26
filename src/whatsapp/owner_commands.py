@@ -20,7 +20,15 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Callable, Optional
 
+from src.core.constants import META_CALCULATED_PRICE
 from src.core.logger import get_logger
+from src.woocommerce.owner_lock import (
+    META_HIDDEN_LOCK,
+    META_PRICE_LOCK,
+    is_locked,
+    lock_meta,
+    meta_value,
+)
 
 try:
     from zoneinfo import ZoneInfo
@@ -50,6 +58,7 @@ _SALE_RE = re.compile(
     r"(\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?)$")
 _SALE_CANCEL_RE = re.compile(r"^(?:בטל|הסר|סיים)\s+מבצע\s+(.+)$")
 _PUBLISH_RE = re.compile(r"^פרסם(\s+בלי\s+תמונה)?\s+(.+)$")
+_RELEASE_RE = re.compile(r"^שחרר(?:\s+(?:את\s+)?(?:המחיר|מחיר|נעילה|נעילת\s+מחיר)(?:\s+של)?)?\s+(.+)$")
 _DRAFTS_RE = re.compile(r"^(?:טיוטות|טיוטה)$")
 
 # "<verb> <name> <number>"-style commands that must keep working even while an
@@ -223,13 +232,15 @@ class OwnerCommandsMixin:
         if text in ("תפריט", "עזרה", "פקודות"):
             return True
         if any(r.match(text) for r in (_ORDER_RE, _ORDERS_RE, _SUMMARY_RE, _SALE_RE,
-                                       _SALE_CANCEL_RE, _PUBLISH_RE, _DRAFTS_RE)):
+                                       _SALE_CANCEL_RE, _PUBLISH_RE, _DRAFTS_RE, _RELEASE_RE)):
             return True
         return bool(_EDIT_RE.match(text)) and len(_DETAIL_KEYS_RE.findall(text)) <= 1
 
     def _handle_owner_command(self, from_number: str, text: str, message_id: str) -> bool:
         if _DRAFTS_RE.match(text):
             self._cmd_drafts(from_number, message_id)
+        elif m := _RELEASE_RE.match(text):
+            self._cmd_release(from_number, m.group(1).strip(), message_id)
         elif m := _PUBLISH_RE.match(text):
             self._cmd_publish(from_number, m.group(2).strip(), message_id, allow_no_image=bool(m.group(1)))
         elif m := _ORDER_RE.match(text):
@@ -341,7 +352,8 @@ class OwnerCommandsMixin:
                                    f"או לפרסם בכל זאת: `פרסם בלי תמונה {ref}`", message_id)
             return
         try:
-            self.wc_client.put(f"products/{p['id']}", {"status": "publish"})
+            self.wc_client.put(f"products/{p['id']}", {
+                "status": "publish", "meta_data": [lock_meta(META_HIDDEN_LOCK, False)]})
         except Exception as exc:
             logger.error(f"[WA] publish failed: {exc}")
             self._say(from_number, "⚠️ הפרסום נכשל. נסה שוב.", message_id)
@@ -351,6 +363,35 @@ class OwnerCommandsMixin:
         if p.get("stock_status") == "outofstock":
             msg += f"\n⚠️ הוא עדיין מסומן כאזל. לעדכון: `מלאי {ref} <כמות>`"
         self._say(from_number, msg, message_id)
+
+    def _cmd_release(self, from_number: str, name: str, message_id: str) -> None:
+        """`שחרר <שם>`: let the supplier syncs manage this product again."""
+        p = self._resolve_one(from_number, name, message_id, "לשחרר לסנכרון")
+        if not p:
+            return
+        price_locked, hidden = is_locked(p, META_PRICE_LOCK), is_locked(p, META_HIDDEN_LOCK)
+        if not price_locked and not hidden:
+            self._say(from_number, f'"{p.get("name", "")}" לא נעול. הסנכרון כבר מנהל אותו.', message_id)
+            return
+        payload: dict = {"meta_data": [lock_meta(META_PRICE_LOCK, False), lock_meta(META_HIDDEN_LOCK, False)]}
+        supplier_price = _num(meta_value(p, META_CALCULATED_PRICE)) if price_locked else 0
+        if supplier_price:
+            payload["regular_price"] = f"{supplier_price:.2f}".removesuffix(".00")
+        try:
+            self.wc_client.put(f"products/{p['id']}", payload)
+        except Exception as exc:
+            logger.error(f"[WA] release failed: {exc}")
+            self._say(from_number, "⚠️ השחרור נכשל. נסה שוב.", message_id)
+            return
+        self._purge_site()
+        lines = [f'🔓 "{p.get("name", "")}" שוחרר ✅']
+        if supplier_price:
+            lines.append(f"המחיר חזר למחיר לפי הספק: {_money(supplier_price)} ₪")
+        elif price_locked:
+            lines.append("המחיר לא השתנה. אם המוצר מסונכרן, הוא יתעדכן בסנכרון הבא.")
+        if hidden:
+            lines.append("הסנכרון יוכל להחזיר אותו לאתר כשהוא זמין אצל הספק.")
+        self._say(from_number, "\n".join(lines), message_id)
 
     # ── מבצע זמני ────────────────────────────────────────────────
 

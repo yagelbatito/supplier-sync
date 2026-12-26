@@ -145,7 +145,8 @@ def update_existing_product(product, existing, config, product_svc, stats,
                 ids = media_svc.upload_product_images(product.images)
         if ids:
             payload = {"images": [{"id": i} for i in ids]}
-            if existing.get("status") == "draft" and product.is_available:
+            if existing.get("status") == "draft" and product.is_available \
+                    and not product_svc.is_hidden_by_owner(wc_id):
                 payload["status"] = STATUS_PUBLISH
                 changes.append("+image, published")
             else:
@@ -160,6 +161,8 @@ def update_existing_product(product, existing, config, product_svc, stats,
             product_svc.set_out_of_stock(wc_id)
             stats["out_of_stock"] += 1
             changes.append("stock→outofstock")
+        elif product.is_available and product_svc.is_hidden_by_owner(wc_id):
+            changes.append("hidden by owner → left as is")
         elif product.is_available and config.allow_republish:
             # NEVER republish a product with no image. A no-image product is
             # kept as a draft by create/fixup; the image-fixup block above
@@ -184,7 +187,10 @@ def update_existing_product(product, existing, config, product_svc, stats,
         wc_price = 0.0
     if abs(product.calculated_price - wc_price) > 0.5:
         product_svc.update_price_only(wc_id, product)
-        changes.append(f"price {wc_price}→{product.calculated_price}")
+        if product_svc.is_price_locked(wc_id):
+            changes.append(f"price locked by owner at {wc_price} (supplier: {product.calculated_price})")
+        else:
+            changes.append(f"price {wc_price}→{product.calculated_price}")
     if not changes:
         # No stock/price change → SKIP the WC write. A per-product "sync touch"
         # write for every unchanged item (~5000 writes/run) is what pushed the
@@ -298,6 +304,9 @@ def process_product(
     # ════════════════════════════════════════════════════════════════
     restoring = bool(existing and existing.get("status") == "trash")
     wc_id_existing = existing["id"] if existing else None
+    if restoring and product_svc.is_hidden_by_owner(wc_id_existing):
+        return ("ok_updated", {"wc_id": wc_id_existing, "sku": product.sku,
+                               "name": product.name[:60], "changes": ["deleted by owner → left in trash"]})
 
     # ── enrich once (AI: description, tags, seo) ──
     if content_generator.available:
@@ -384,6 +393,10 @@ def process_product(
                     existing2 = product_svc.find_by_sku(product.sku)
                 if existing2 and existing2.get("id"):
                     logger.info(f"  ↩️  SKU exists (ID={existing2['id']}) → update instead of create [{product.sku}]")
+                    if existing2.get("status") == "trash" and product_svc.is_hidden_by_owner(existing2["id"]):
+                        return ("ok_updated", {"wc_id": existing2["id"], "sku": product.sku,
+                                               "name": product.name[:60],
+                                               "changes": ["deleted by owner → left in trash"]})
                     if existing2.get("status") == "trash":
                         wc_obj = product_svc.update(existing2["id"], product, category_ids,
                                                     images_payload, shipping_class=shipping_class)
