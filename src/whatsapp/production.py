@@ -6,6 +6,8 @@ shared with the page there, where orders are entered and sent to the makers.
 Here the owner follows them up:
 
     • בעבודה [יצרן]          — what is at the makers, by maker
+    • הזמנות גלל / סיכום גלל  — everything open with one maker
+    • הזמנות פתוחות          — everything open, by maker, then what waits here
     • מחסן                   — arrived but not delivered, and what each order lacks
     • הגיע / סופק <מספר>     — move an item (לא הגיע / לא סופק to undo)
     • ייצור <מספר או שם>     — full details, delivered orders included
@@ -34,7 +36,14 @@ _CHUNK = 3500
 _STATUS = {"work": "בעבודה", "here": "הגיע למחסן", "done": "סופק", "cancelled": "בוטל"}
 
 _WORK_RE = re.compile(r"^(?:מה\s+)?(?:יש\s+)?(?:בעבודה(?:\s+(?:אצל\s+)?(?P<a>\S.*))?|אצל\s+(?P<b>\S.*))$")
-_HERE_RE = re.compile(r"^(?:מה\s+)?(?:יש\s+)?ב?מחסן$")
+_HERE_RE = re.compile(
+    r"^(?:(?:מה\s+)?(?:יש\s+)?ב?מחסן"
+    r"|(?:סיכום\s+)?(?:(?:כל\s+)?ה?הזמנות\s+|מה\s+|כל\s+מה\s+)?ש?הגיעו?\s+(?:אבל\s+|ו?עדיין\s+|ו?עוד\s+)*ו?לא\s+סופקו?(?:\s+ללקוח(?:ות)?)?"
+    r"|(?:סיכום\s+)?(?:כל\s+)?ה?הזמנות\s+ש(?:הגיעו|לא\s+סופקו)(?:\s+ללקוח(?:ות)?)?)$")
+_OPEN_RE = re.compile(r"^(?:סיכום\s+(?:של\s+)?)?(?:כל\s+)?(?:ה?הזמנות\s+ה?פתוחות|ה?הזמנות\s+ייצור|(?<=סיכום )ייצור)$")
+_MAKER_RE = re.compile(
+    r"^(?:סיכום\s+(?:של\s+)?)?(?:(?:כל\s+)?ה?הזמנות\s+(?:של\s+|אצל\s+|מ)?|(?<=סיכום )|(?<=סיכום של ))"
+    r"(?P<maker>" + "|".join(MAKERS) + r")$")
 _MOVE_RE = re.compile(r"^(?P<no>לא\s+)?(?P<verb>הגיע|סופק)(?:ה|ו)?\s+(?:הזמנה\s+)?#?(?P<what>\S.*)$")
 _CANCEL_RE = re.compile(r"^(?:בטל|מחק)\s+ייצור\s+(?P<what>\S.*)$")
 _SHOW_RE = re.compile(r"^ייצור(?:\s+(?P<what>\S.*))?$")
@@ -44,8 +53,10 @@ _BIDI_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 _HELP = (
     "🪚 *מעקב ייצור אישי*\n\n"
-    "• `בעבודה` · `בעבודה גלל`: מה אצל היצרנים\n"
-    "• `מחסן`: מה הגיע ועוד לא סופק, ומה חסר\n"
+    "• `הזמנות גלל` · `הזמנות עמיד` · `הזמנות אסי`: סיכום לפי יצרן\n"
+    "• `הזמנות פתוחות`: כל מה שבעבודה וכל מה שמחכה במחסן\n"
+    "• `הגיע ולא סופק` או `מחסן`: מה מחכה לאספקה, ומה עוד חסר\n"
+    "• `בעבודה`: רק מה שאצל היצרנים\n"
     "• `הגיע 7733` · `סופק 7733`\n"
     "• `לא הגיע 7733` · `לא סופק 7733`: תיקון טעות\n"
     "• `ייצור 7733` או `ייצור <שם לקוח>`: כל הפרטים\n"
@@ -71,7 +82,7 @@ def is_note(text: str) -> bool:
 
 def is_production_command(text: str) -> bool:
     text = _BIDI_RE.sub("", text or "").strip()
-    return is_note(text) or any(r.match(text) for r in (_WORK_RE, _HERE_RE, _MOVE_RE, _CANCEL_RE, _SHOW_RE))
+    return is_note(text) or any(r.match(text) for r in (_WORK_RE, _HERE_RE, _OPEN_RE, _MAKER_RE, _MOVE_RE, _CANCEL_RE, _SHOW_RE))
 
 
 def _date(raw: str, ahead: bool) -> str:
@@ -191,13 +202,21 @@ def work_text(items: list, today: date) -> str:
     return "\n".join(lines).strip()
 
 
-def here_text(items: list) -> str:
+def here_text(items: list, maker: str = "") -> str:
     lines = []
-    for theirs in _groups([i for i in items if i["status"] == "here"], "grp").values():
+    for theirs in _groups([i for i in items if i["status"] == "here" and maker in ("", i["maker"])], "grp").values():
         missing = _missing(theirs[0], items)
         lines += ["", f"*{_who(theirs[0])}*", "הגיע: " + ", ".join(_name(i) for i in theirs),
                   f"❗ חסר: {_missing_text(missing)}" if missing else "✅ כל הפריטים הגיעו, אפשר לתאם אספקה"]
     return "\n".join(lines).strip()
+
+
+def open_text(items: list, today: date, maker: str = "") -> str:
+    """What is at the makers and what waits here, for everyone or for one maker."""
+    mine = [i for i in items if maker in ("", i["maker"])]
+    work, here = ([i for i in mine if i["status"] == s] for s in ("work", "here"))
+    return "\n".join([f"🪚 *בעבודה{'' if maker else ' אצל היצרנים'}* ({len(work)})", work_text(work, today) or "אין.",
+                      "", f"📦 *הגיע ועוד לא סופק* ({len(here)})", here_text(items, maker) or "אין."])
 
 
 def card_text(i: dict) -> str:
@@ -305,6 +324,10 @@ class ProductionMixin:
             elif _HERE_RE.match(text):
                 items = self.production.find(status="open")
                 self._say_long(from_number, "📦 *הגיע ועוד לא סופק*\n\n" + (here_text(items) or "אין כרגע."), message_id)
+            elif _OPEN_RE.match(text):
+                self._prod_open_orders(from_number, "", message_id)
+            elif m := _MAKER_RE.match(text):
+                self._prod_open_orders(from_number, m["maker"], message_id)
             elif m := _MOVE_RE.match(text):
                 back = bool(m["no"])
                 to = {("הגיע", False): "here", ("הגיע", True): "work",
@@ -346,6 +369,25 @@ class ProductionMixin:
         items = [i for i in self.production.find(status="work") if not maker or maker in i["maker"]]
         body = work_text(items, now_il().date()) or "אין כרגע פריטים בעבודה."
         self._say_long(from_number, f"🪚 *בעבודה{f' אצל {maker}' if maker else ''}* ({len(items)})\n\n{body}", message_id)
+
+    def _prod_open_orders(self, from_number: str, maker: str, message_id: str) -> None:
+        from src.whatsapp.owner_commands import now_il
+        items = self.production.find(status="open")
+        text = f"🧾 *{f'הזמנות {maker}' if maker else 'כל ההזמנות הפתוחות'}*\n\n" + open_text(items, now_il().date(), maker)
+        if maker:
+            text += f"\n\nלהזמנות של לקוח בשם הזה: `הזמנות לקוח {maker}`"
+        self._say_long(from_number, text, message_id)
+
+    def _production_by_maker(self, from_number: str, name: str, message_id: str) -> bool:
+        """'הזמנות <שם>' that is no customer → maybe a maker added along the way."""
+        try:
+            if not any(i["maker"] == name for i in self.production.find(status="work,here")):
+                return False
+            self._prod_open_orders(from_number, name, message_id)
+            return True
+        except Exception as exc:
+            logger.warning(f"[production] lookup by maker failed: {exc}")
+            return False
 
     def _prod_show(self, from_number: str, what: str, message_id: str) -> bool:
         items = self._prod_find(what, "work,here,done")
@@ -626,5 +668,4 @@ class ProductionMixin:
             late = sum(1 for i in work if i.get("due") and i["due"] < today.isoformat())
             return bool(self.wa.send_template(owners[0], template, "he", [makers, str(late), str(len(here))]))
         return bool(self._say_long(owners[0], "\n".join([
-            "בוקר טוב, זה מצב הייצור האישי", "", f"🪚 *בעבודה אצל היצרנים* ({len(work)})", work_text(work, today) or "אין.",
-            "", f"📦 *הגיע ועוד לא סופק* ({len(here)})", here_text(items) or "אין."])))
+            "בוקר טוב, זה מצב הייצור האישי", "", open_text(items, today)])))

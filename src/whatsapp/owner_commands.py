@@ -547,6 +547,8 @@ class OwnerCommandsMixin(ProductionMixin):
             logger.error(f"[WA] customer orders failed: {exc}")
             self._say(from_number, "⚠️ לא הצלחתי לחפש הזמנות. נסה שוב.", message_id)
             return
+        if not orders and self._production_by_maker(from_number, query, message_id):
+            return
         if not orders:
             # Maybe a typo, or not a name at all ("הזמנות מאתמול בערב").
             if not understood and self._handle_free_text(from_number, getattr(self._ctx, "text", query), message_id):

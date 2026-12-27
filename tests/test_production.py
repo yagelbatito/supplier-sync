@@ -211,3 +211,47 @@ def test_morning_message(shop, monkeypatch):
     monkeypatch.setenv("PRODUCTION_TEMPLATE", "prod")
     shop.send_production_morning()
     assert shop.wa.templates[-1][2] == ["עמיד 1, גלל 1", "0", "0"]
+
+
+@pytest.mark.parametrize("text", ["הזמנות גלל", "סיכום גלל", "סיכום הזמנות גלל", "סיכום של הזמנות גלל", "הזמנות של גלל",
+                                  "כל ההזמנות של גלל"])
+def test_summary_of_one_maker(shop, text):
+    both(shop)
+    tell(shop, "הגיע 7733 כיסאות")
+    reply = tell(shop, text)
+    assert "הגיע: 3 כיסאות בר" in reply and "חסר: שולחן סלון (עמיד)" in reply and "*עמיד*" not in reply
+
+
+@pytest.mark.parametrize("text", ["הזמנות פתוחות", "כל ההזמנות הפתוחות", "סיכום הזמנות פתוחות", "סיכום ייצור"])
+def test_all_open_orders(shop, text):
+    both(shop)
+    tell(shop, "הגיע 7733 כיסאות")
+    reply = tell(shop, text)
+    assert "*עמיד* (1)" in reply and "הגיע: 3 כיסאות בר" in reply
+
+
+@pytest.mark.parametrize("text", ["מחסן", "הגיע ולא סופק", "הגיע ועדיין לא סופק", "מה הגיע ועוד לא סופק",
+                                  "כל ההזמנות שהגיעו ועדיין לא סופקו ללקוח", "הזמנות שלא סופקו", "הזמנות שהגיעו"])
+def test_arrived_and_not_delivered(shop, text):
+    both(shop)
+    tell(shop, "הגיע 7733 כיסאות")
+    reply = tell(shop, text)
+    assert reply.startswith("📦") and "כיסאות" in reply
+
+
+def test_customer_and_store_orders_are_still_found(shop):
+    both(shop)
+    tell(shop, "סיום")
+    shop.wc_client.orders = [{"id": 5, "status": "processing", "total": "10", "date_created": "2026-12-01T10:00:00",
+                              "billing": {"first_name": "אסי", "last_name": "כהן", "phone": "0521112222"}}]
+    assert "#5" in tell(shop, "הזמנות לקוח אסי") and "#5" in tell(shop, "הזמנות אסי כהן")
+    assert "הזמנות אסי" in tell(shop, "הזמנות אסי") and "#5" not in shop.wa.last
+    assert "#5" in tell(shop, "הזמנות")
+
+
+def test_summary_of_a_maker_added_later(shop):
+    tell(shop, NOTE)
+    tell(shop, "רוני")
+    tell(shop, "2")
+    tell(shop, "סיום")
+    assert "*רוני* (1)" in tell(shop, "הזמנות רוני")
