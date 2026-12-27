@@ -22,6 +22,7 @@ from typing import Callable, Optional
 
 from src.core.constants import META_CALCULATED_PRICE
 from src.core.logger import get_logger
+from src.whatsapp.production import ProductionMixin, is_production_command
 from src.woocommerce.owner_lock import (
     META_HIDDEN_LOCK,
     META_PRICE_LOCK,
@@ -134,13 +135,14 @@ def owner_numbers() -> list[str]:
     return [n.strip() for n in raw.split(",") if n.strip()]
 
 
-class OwnerCommandsMixin:
+class OwnerCommandsMixin(ProductionMixin):
 
     def _init_owner_commands(self) -> None:
         # In memory only: a restart simply means the owner re-sends the command.
         self._choices: dict[str, dict] = {}
         self._choices_lock = threading.Lock()
         self._ctx = threading.local()   # messages are handled in parallel threads
+        self._init_production()
 
     # ── Numbered choice ──────────────────────────────────────────
 
@@ -231,7 +233,7 @@ class OwnerCommandsMixin:
     def _is_owner_command(text: str) -> bool:
         """Text that is clearly a command, even if a photo awaits its details."""
         text = (text or "").strip()
-        if text in ("תפריט", "עזרה", "פקודות"):
+        if text in ("תפריט", "עזרה", "פקודות") or is_production_command(text):
             return True
         if any(r.match(text) for r in (_ORDER_RE, _ORDERS_RE, _CUSTOMER_RE, _SUMMARY_RE, _SALE_RE,
                                        _SALE_CANCEL_RE, _PUBLISH_RE, _DRAFTS_RE, _RELEASE_RE)):
@@ -239,6 +241,8 @@ class OwnerCommandsMixin:
         return bool(_EDIT_RE.match(text)) and len(_DETAIL_KEYS_RE.findall(text)) <= 1
 
     def _handle_owner_command(self, from_number: str, text: str, message_id: str) -> bool:
+        if self._handle_production_command(from_number, text, message_id):
+            return True
         if _DRAFTS_RE.match(text):
             self._cmd_drafts(from_number, message_id)
         elif m := _RELEASE_RE.match(text):
@@ -580,6 +584,9 @@ class OwnerCommandsMixin:
             o = self.wc_client.get(f"orders/{number}")
         except Exception as exc:
             if "-> 404" in str(exc):
+                # Production orders are numbered by the end of the customer's phone.
+                if self._production_by_number(from_number, number, message_id):
+                    return
                 self._say(from_number, f"🔍 לא נמצאה הזמנה {number}.", message_id)
             else:
                 logger.error(f"[WA] order failed: {exc}")
@@ -697,13 +704,20 @@ def register_daily_summary(app, orchestrator) -> None:
 
     @app.post("/webhooks/smadar-daily-summary")
     def smadar_daily_summary(x_smadar_secret: str = Header(None)):
+        return push(x_smadar_secret, orchestrator.send_daily_summary)
+
+    @app.post("/webhooks/smadar-production")
+    def smadar_production(x_smadar_secret: str = Header(None)):
+        return push(x_smadar_secret, orchestrator.send_production_morning)
+
+    def push(x_smadar_secret, send):
         secret = os.getenv("SMADAR_REC_SECRET", "").strip()
         if not secret:      # never fall back to a value that is in the code
             return JSONResponse(status_code=503, content={"ok": False, "error": "SMADAR_REC_SECRET not set"})
         if not hmac.compare_digest((x_smadar_secret or "").strip().encode(), secret.encode()):
             return JSONResponse(status_code=401, content={"ok": False})
         try:
-            ok = orchestrator.send_daily_summary()
+            ok = send()
         except Exception as exc:
             logger.error(f"[summary] failed: {exc}")
             ok = False

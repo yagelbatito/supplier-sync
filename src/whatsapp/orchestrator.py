@@ -125,6 +125,10 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
         except OSError as exc:
             logger.error(f"Could not save image to {local_path}: {exc}")
 
+        # A photo for a custom-production order.
+        if self._handle_production_photo(from_number, caption, image_bytes, mime, message_id):
+            return
+
         # Caption "תמונה <שם>" → add the photo to an existing product.
         image_target = self._image_target(caption)
         if image_target:
@@ -218,6 +222,8 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
                 record = rec
         if not record:
             # A number answering the list we just sent.
+            if self._handle_production_reply(from_number, body, message_id):
+                return
             if self._handle_choice_reply(from_number, body, message_id):
                 return
             # A clear command must not be mistaken for a waiting photo's details.
@@ -315,6 +321,7 @@ class WhatsAppOrchestrator(OwnerCommandsMixin, SmartCommandsMixin):
         "🖼️ *תמונה למוצר קיים* — תמונה עם הכיתוב `תמונה <שם>`\n"
         "📝 *טיוטות* — `טיוטות` · `פרסם <שם>`\n"
         "🧾 *הזמנות* — `הזמנות היום` · `הזמנות אתמול` · `הזמנה <מספר>` · `הזמנות <שם לקוח או טלפון>`\n"
+        "🪚 *ייצור אישי* — `בעבודה` · `מחסן` · `הגיע <מספר>` · `סופק <מספר>` · `ייצור` להסבר\n"
         "📊 *סיכום* — `סיכום` · `סיכום אתמול`\n"
         "🏷️ *מבצע זמני* — `מבצע <שם> 20% עד 1.1` · `בטל מבצע <שם>`\n"
         "🔓 *חזרה למחיר הספק* — `שחרר <שם>`\n"

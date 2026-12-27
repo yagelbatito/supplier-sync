@@ -1,6 +1,7 @@
 name: Daily Owner Summary
 
-# Asks the bot to WhatsApp the owner yesterday's sales, orders and low stock.
+# Asks the bot to WhatsApp the owner yesterday's sales, orders and low stock,
+# then what is in custom production.
 # Sunday-Friday morning (Israel); Sunday's message covers Friday + Saturday.
 # Needs the repo secret SMADAR_REC_SECRET, equal to the same variable in Render.
 on:
@@ -25,3 +26,13 @@ jobs:
           [ -z "$BASE" ] && BASE="https://smadar-whatsapp.onrender.com"
           curl -sS --fail-with-body -m 300 -X POST -H "X-Smadar-Secret: $SECRET" \
             "$BASE/webhooks/smadar-daily-summary"
+      - name: Send what is in production
+        if: always()
+        env:
+          SECRET: ${{ secrets.SMADAR_REC_SECRET }}
+          BASE: ${{ secrets.BOT_BASE_URL }}
+        run: |
+          [ -z "$SECRET" ] && exit 0
+          [ -z "$BASE" ] && BASE="https://smadar-whatsapp.onrender.com"
+          curl -sS --fail-with-body -m 100 -X POST -H "X-Smadar-Secret: $SECRET" \
+            "$BASE/webhooks/smadar-production"
