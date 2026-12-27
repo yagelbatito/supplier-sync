@@ -153,3 +153,9 @@ def test_known_product_is_read_even_when_the_file_name_omits_it():
     reply = {"name": "מראת מתכת", "products": [{"code": "902452099", "size": "50x50"}], "sale_percent": 50}
     items, _ = mod.read_photo("id", 5, "902462.jpg", _photo(), _AI(reply), ocr=lambda _i: seen.pop(0), known=["902452"])
     assert (items[0].sku, items[0].price, items[0].discount, items[0].hold) == ("902452", 99, 0.5, "")
+
+
+def test_update_keeps_the_categories_the_product_already_has():
+    old = {"categories": [{"id": 48, "name": "מזנונים"}, {"id": 33, "name": "New collection"}]}
+    assert sync.keep_categories([48], old) == [48, 33]
+    assert sync.keep_categories([48], {}) == [48]

@@ -81,6 +81,12 @@ def to_product(it) -> SupplierProduct:
     return p
 
 
+def keep_categories(ids, old):
+    """An update replaces the whole category list, so the ones the product already
+    has ("New collection", a sale the owner added) go along with the sync's own."""
+    return list(dict.fromkeys(list(ids) + [c["id"] for c in old.get("categories") or [] if c.get("id")]))
+
+
 def fetch(live):
     """Every photo's bytes: a supplier who starts or ends a sale can replace the
     file under the same id, so the content is what tells."""
@@ -170,14 +176,18 @@ def main():
             if old:
                 if old.get("status") == "trash":
                     continue         # the owner deleted it
-                svc.update(old["id"], p, ids, [], shipping_class=ship)
+                svc.update(old["id"], p, keep_categories(ids, old), [], shipping_class=ship)
                 updated += 1
                 continue
             if limit and created >= limit:
                 continue
             if it.photo not in media:
-                media[it.photo] = c.upload_media(mod.clean_photo(mod.decode(mod.download(it.photo)), photos[it.photo]),
-                                                 f"home-{it.sku.lower()}.jpg", "image/jpeg")
+                img = mod.clean_photo(mod.decode(mod.download(it.photo)), photos[it.photo])
+                for wait in (0, 30, 90):         # a passing server error should not end a long run
+                    time.sleep(wait)
+                    media[it.photo] = c.upload_media(img, f"home-{it.sku.lower()}.jpg", "image/jpeg")
+                    if media[it.photo]:
+                        break
             if not media[it.photo]:
                 print("🛑 the site refused the photo upload; stopping before products are created without photos.")
                 sys.exit(1)
