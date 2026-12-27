@@ -211,7 +211,7 @@ dlg.addEventListener('submit', async e => {
 dlg.addEventListener('change', e => { if (e.target.type === 'file') delete e.target.dataset.done; });
 
 // ── the order sheet: always ONE A4 page with the details and both photos ──
-// The customer gets this page too: never print the maker, who took the order, or the phone.
+// The customer gets this page too: never print the maker, who took the order, the due date or the phone.
 const PAGE = [1240, 1754];
 async function draw_sheet(i) {
   const [W, H] = PAGE, P = 64, c = document.createElement('canvas'), x = c.getContext('2d');
@@ -230,7 +230,7 @@ async function draw_sheet(i) {
     ['הוזמן ' + full(i.order_date), 34, 0, '#6d685f'],
     i.changed_at && ['עודכן ' + full(i.changed_at), 34, 1, '#ab2a20'], 'line',
     [name(i), 54, 1], i.material && [(wood ? 'חומר: ' : 'בד: ') + i.material, 44, 0], i.material_qty && [(wood ? 'כמות חומר: ' : 'כמות בד: ') + i.material_qty, 44, 0],
-    i.leg && ['רגל: ' + i.leg, 44, 1], i.notes && [i.notes, 40, 0], i.due && ['לסיום עד ' + full(i.due), 42, 1]].filter(r => r && r[0]);
+    i.leg && ['רגל: ' + i.leg, 44, 1], i.notes && [i.notes, 40, 0]].filter(r => r && r[0]);
   // Long notes make the letters smaller, so the text never pushes a photo off the page.
   const write = (k, paint) => {
     let y = P;
@@ -290,7 +290,7 @@ async function sheet(i) {
   dlg.innerHTML = `<h2>הזמנה ל${esc(i.maker || 'יצרן')}</h2>${lost ? '<div class="error">תמונה אחת או יותר לא נטענה ולא מופיעה בדף.</div>' : ''}
 <img class="sheet" alt="דף ההזמנה ליצרן" src="${src}"><div id="ferror" class="error" role="alert" hidden></div>
 <div class="row"><button class="main" data-out="pdf">${can(files.pdf) ? 'שליחה כ-PDF' : 'הורדת PDF'}</button><button data-out="jpg">${can(files.jpg) ? 'שליחה כתמונה' : 'הורדת תמונה'}</button><button data-close>סגירה</button></div>
-<p class="sub">${can(files.jpg) ? 'בוחרים וואטסאפ ואז את היצרן.' : 'אחרי ההורדה שולחים את הקובץ ליצרן בוואטסאפ.'} שם היצרן, מי שביצע והטלפון לא מופיעים בדף, אז אפשר לשלוח אותו גם ללקוח.</p>`;
+<p class="sub">${can(files.jpg) ? 'בוחרים וואטסאפ ואז את היצרן.' : 'אחרי ההורדה שולחים את הקובץ ליצרן בוואטסאפ.'} היצרן, מי שביצע, תאריך הסיום והטלפון לא מופיעים בדף. מה שכתוב ב"מידות והערות" כן מופיע.</p>`;
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
   dlg.querySelectorAll('[data-out]').forEach(b => b.addEventListener('click', async () => {

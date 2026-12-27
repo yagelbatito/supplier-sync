@@ -184,7 +184,7 @@ if (!function_exists('smadar_production_table')) {
         foreach ($data as $name => $value) {
             if ((string) $row[$name] === (string) $value) { continue; }
             $filling = in_array($name, array('maker', 'kind', 'ordered_by', 'photo_id', 'fabric_photo_id'), true) && !$row[$name];
-            if (!$filling && !in_array($name, array('grp', 'phone'), true)) { $data['changed_at'] = $now; break; }
+            if (!$filling && !in_array($name, array('grp', 'phone', 'due'), true)) { $data['changed_at'] = $now; break; }
         }
         if ($status !== null) {
             if (!in_array($status, array('work', 'here', 'done', 'cancelled'), true)) {
