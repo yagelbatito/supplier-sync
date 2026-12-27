@@ -173,6 +173,15 @@ if (!function_exists('smadar_production_table')) {
                     : new WP_Error('db', 'write failed', array('status' => 500));
     }
 
+    /** Delete a replaced photo's file: only one uploaded for this tracker and used nowhere else in it. */
+    function smadar_production_drop_photo($id) {
+        global $wpdb;
+        if (!$id || strpos(basename((string) get_attached_file($id)), 'production-') !== 0) { return; }
+        $used = $wpdb->get_var($wpdb->prepare(
+            'SELECT COUNT(*) FROM ' . smadar_production_table() . ' WHERE photo_id = %d OR fabric_photo_id = %d', $id, $id));
+        if ($used === '0') { wp_delete_attachment($id, true); }
+    }
+
     function smadar_production_update(WP_REST_Request $req) {
         global $wpdb;
         $row = smadar_production_row((int) $req['id']);
@@ -200,6 +209,9 @@ if (!function_exists('smadar_production_table')) {
         $data['updated_at'] = $now;
         if ($wpdb->update(smadar_production_table(), $data, array('id' => (int) $row['id'])) === false) {
             return new WP_Error('db', 'write failed', array('status' => 500));
+        }
+        foreach (array('photo_id', 'fabric_photo_id') as $name) {
+            if (isset($data[$name]) && (int) $row[$name] !== $data[$name]) { smadar_production_drop_photo((int) $row[$name]); }
         }
         return smadar_production_reply(smadar_production_out(smadar_production_row((int) $row['id'])));
     }

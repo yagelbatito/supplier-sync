@@ -148,7 +148,7 @@ let editing = null, token = '';
 function form(item, start = {}) {
   editing = item; token = uid();
   const v = item || {qty: '1', order_date: today(), ...start}, makers = [...new Set([...Object.keys(MAKERS), ...items.map(i => i.maker)])].filter(Boolean);
-  const file = (n, label) => `<label>${label}<input type="file" name="${n}" accept="image/*">${v[n + '_url'] ? `<img class="now" src="${esc(v[n + '_url'])}" alt="התמונה הנוכחית">` : ''}</label>`;
+  const file = (n, label) => `<div class="photo" data-photo="${n}" data-had="${v[n + '_url'] ? 1 : ''}"><label>${label}<input type="file" name="${n}" accept="image/*"></label><div class="has" ${v[n + '_url'] ? '' : 'hidden'}><img class="now" src="${esc(v[n + '_url'])}" alt="${label}"><button type="button" data-drop="${n}">מחיקת התמונה</button></div></div>`;
   dlg.innerHTML = `<form><h2>${item ? 'עריכת פריט' : start.grp ? 'מוצר נוסף באותה הזמנה' : 'פריט חדש'}</h2>
 ${item || start.grp ? '' : '<label>הדבקת הפתק<textarea id="note" rows="5" placeholder="מדביקים כאן את ההזמנה מהפתקים, והשדות מתמלאים לבד"></textarea></label><p class="sub">כדאי לעבור על השדות לפני השמירה.</p>'}
 <div class="grid">${FIELDS.map(([k, l, a, req = '']) => `<label>${l}${Array.isArray(a) ? `<select name="${k}" ${req}>${[...new Set([...a, v[k] || ''])].map(x => `<option value="${x}" ${x === (v[k] || '') ? 'selected' : ''}>${x || (req ? 'בחירה...' : 'לא צוין')}</option>`).join('')}</select>` : `<input name="${k}" value="${esc(v[k])}" ${a}>`}</label>`).join('')}
@@ -197,6 +197,7 @@ dlg.addEventListener('submit', async e => {
     for (const n of ['photo', 'fabric_photo']) {
       const input = f.elements[n], pick = input.files[0];
       if (pick) { input.dataset.done ||= await upload(pick); data[n + '_id'] = +input.dataset.done; }
+      else if (input.closest('.photo').dataset.dropped) data[n + '_id'] = 0;
     }
     if (!was) { data.uid = 'web-' + token; data.grp = dlg.dataset.grp || ($('#join')?.checked ? $('#join').value : '') || token; }
     const row = await save(was?.id, data);
@@ -208,7 +209,19 @@ dlg.addEventListener('submit', async e => {
   } catch (err) { if (f.isConnected) fail(err, '#ferror'); else fail(err); }
   buttons.forEach(b => b.disabled = false);
 });
-dlg.addEventListener('change', e => { if (e.target.type === 'file') delete e.target.dataset.done; });
+dlg.addEventListener('change', e => {      // show the chosen picture, so a wrong one is noticed before saving
+  const t = e.target; if (t.type !== 'file') return;
+  delete t.dataset.done;
+  const box = t.closest('.photo'), f = t.files[0];
+  if (f) { box.querySelector('.now').src = URL.createObjectURL(f); box.querySelector('.has').hidden = false; }
+  else if (!box.dataset.had || box.dataset.dropped) box.querySelector('.has').hidden = true;
+  else box.querySelector('.now').src = editing[t.name + '_url'];
+});
+function drop(n) {
+  const box = dlg.querySelector(`[data-photo="${n}"]`), input = box.querySelector('input');
+  input.value = ''; delete input.dataset.done;
+  box.dataset.dropped = box.dataset.had; box.querySelector('.has').hidden = true;
+}
 
 // ── the order sheet: always ONE A4 page with the details and both photos ──
 // The customer gets this page too: never print the maker, who took the order, the due date or the phone.
@@ -316,6 +329,7 @@ document.addEventListener('click', async e => {
     if (d.edit) form(find(d.edit));
     if (d.sheet) { b.disabled = true; await sheet(find(d.sheet)); b.disabled = false; }
     if (d.status) { b.disabled = true; await save(d.id, {status: d.status}); await load(); if (view === 'done') await loadArchive(); }
+    if (d.drop) drop(d.drop);
     if ('close' in d) dlg.close();
     if ('cancel' in d && confirm('לבטל את הפריט "' + name(editing) + '"? הוא יירד מהרשימות.')) { await save(editing.id, {status: 'cancelled'}); dlg.close(); await load(); if (view === 'done') await loadArchive(); }
   } catch (err) { b.disabled = false; fail(err, dlg.open && $('#ferror') ? '#ferror' : '#error'); }
