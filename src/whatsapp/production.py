@@ -12,7 +12,8 @@ Here the owner follows them up:
     • הגיע / סופק <מספר>     — move an item (לא הגיע / לא סופק to undo)
     • ייצור <מספר או שם>     — full details, delivered orders included
     • a pasted order note    — adds an item, then asks who makes it
-    • photo "ייצור <מספר>"   — photo of the product, or of the fabric with "בד"
+    • photo "ייצור <מספר>"   — photo of the product, or with "בד" / "חומר" /
+                               "פלטה" / "רגל" a photo of that (as many as needed)
 
 An order number is the end of the customer's phone, so two customers can share
 one: items belong together by ``grp``, never by the number alone.
@@ -49,6 +50,8 @@ _CANCEL_RE = re.compile(r"^(?:בטל|מחק)\s+ייצור\s+(?P<what>\S.*)$")
 _SHOW_RE = re.compile(r"^ייצור(?:\s+(?P<what>\S.*))?$")
 _NOTE_HEAD_RE = re.compile(r"^(?:ייצור(?:\s+חדש)?|(?:ייצור\s+)?הזמנה\s*(?:מס(?:פר|['׳])?)?\s*[:#]?\s*\d{4,10})$")
 _PHOTO_RE = re.compile(r"^ייצור\s+(?P<number>\d{4,10})(?:\s+(?P<rest>.+))?$")
+# What a second photo may show. The page allows any label.
+_SWATCHES = ("בד", "חומר", "פלטה", "רגל")
 _BIDI_RE = re.compile("[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 _HELP = (
@@ -60,13 +63,13 @@ _HELP = (
     "• `הגיע 7733` · `סופק 7733`\n"
     "• `לא הגיע 7733` · `לא סופק 7733`: תיקון טעות\n"
     "• `ייצור 7733` או `ייצור <שם לקוח>`: כל הפרטים\n"
-    "• `בטל ייצור 7733`\n\n"
+    "• `מחק ייצור 7733`: הזמנה שנרשמה בטעות\n\n"
     "*פריט חדש:* בממשק באתר, או בהדבקת הפתק כאן:\n"
-    "הזמנה מספר 7733\nשם הלקוח\n3 כיסאות בר\nבד dream3\nרגל זהב\n\n"
-    "*תמונה:* שליחת תמונה עם הכיתוב `ייצור 7733`, ולתמונת בד `ייצור 7733 בד`.")
+    "הזמנה מספר 7733\nשם הלקוח\n3 כיסאות בר\nבד dream3\nרגל זהב\nעלות 350\nליצרן: הערה שלא תופיע ללקוח\n\n"
+    "*תמונה:* שליחת תמונה עם הכיתוב `ייצור 7733`, ולתמונות נוספות `ייצור 7733 בד`, `ייצור 7733 חומר` או `ייצור 7733 רגל`.")
 
 
-_ASK_PHOTOS = "אפשר לשלוח עכשיו תמונת מוצר ואחריה תמונת בד. לסיום: `סיום`"
+_ASK_PHOTOS = "אפשר לשלוח עכשיו תמונת מוצר, ואחריה תמונות של הבד, החומר או הרגל (עם הכיתוב `בד`, `חומר` או `רגל`). לסיום: `סיום`"
 _ASK_STAFF = "מי ביצע את ההזמנה?\n" + "\n".join(f"*{n}.* {s}" for n, s in enumerate(STAFF, 1))
 
 
@@ -129,6 +132,10 @@ def parse_note(text: str) -> dict:
             item.update(material=line, kind="נגרות")
         elif value := label(r"(?:צבע\s+)?רגל(?:יים|י)?"):
             item["leg"] = value
+        elif m := re.match(r"^(?:מחיר\s+)?(?:עלות|יצרן)\s*[:\-]?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(?:₪|ש[\"״]ח|שח)?$", line):
+            item["cost"] = m[1].replace(",", "")
+        elif m := re.match(r"^(?:הערה\s+|הערות\s+)?ליצרן\s*[:\-]\s*(.+)$", line):
+            item["maker_notes"] = "\n".join(x for x in (item.get("maker_notes"), m[1]) if x)
         elif value := label("יצרן|אצל"):
             item["maker"] = value
         elif value := label("עיר"):
@@ -236,6 +243,10 @@ def card_text(i: dict) -> str:
         f"שונה {_day(i['changed_at'])}" if i.get("changed_at") else "") if x))
     if i.get("notes"):
         lines.append(i["notes"])
+    if i.get("cost"):
+        lines.append(f"עלות ליחידה: {i['cost']} ₪")
+    if i.get("maker_notes"):
+        lines.append(f"ליצרן בלבד: {i['maker_notes']}")
     if i.get("due") and i["status"] == "work":
         lines.append(f"צפוי: {_day(i['due'])}")
     return "\n".join(x for x in lines if x)
@@ -401,9 +412,10 @@ class ProductionMixin:
         self._say_long(from_number, text, message_id)
         if len(items) <= 3:
             for i in items:
-                for key, label in (("photo_url", ""), ("fabric_photo_url", "הבד: ")):
-                    if i.get(key):
-                        self.wa.send_image(from_number, i[key], label + _name(i))
+                if i.get("photo_url"):
+                    self.wa.send_image(from_number, i["photo_url"], _name(i))
+                for extra in i.get("swatches") or []:
+                    self.wa.send_image(from_number, extra["url"], f"{extra['label'] or 'תמונה'}: {_name(i)}")
         return True
 
     def _production_by_number(self, from_number: str, number: str, message_id: str) -> bool:
@@ -591,7 +603,7 @@ class ProductionMixin:
         caption = _BIDI_RE.sub("", caption or "").strip()
         session = self._prod_session(from_number)
         named, note = _PHOTO_RE.match(caption), is_note(caption)
-        waiting = session if session and session["step"] in ("maker", "staff", "photos") and caption in ("", "בד", "מוצר") else None
+        waiting = session if session and session["step"] in ("maker", "staff", "photos") and caption in ("", "מוצר", *_SWATCHES) else None
         if not (named or note or waiting):
             if session:         # a photo about something else ends the conversation
                 self._prod_close(from_number)
@@ -600,7 +612,7 @@ class ProductionMixin:
             return True
         try:
             if note:
-                item, fabric = self._prod_add(from_number, caption, message_id), False
+                item, part = self._prod_add(from_number, caption, message_id), ""
                 if not item:
                     return True
                 current = self._prod_session(from_number)
@@ -608,8 +620,8 @@ class ProductionMixin:
                     current["photos"].append("photo_id")
             elif named:
                 words = (named["rest"] or "").split()
-                fabric = "בד" in words
-                rest = " ".join(w for w in words if w not in ("בד", "מוצר"))
+                part = next((w for w in words if w in _SWATCHES), "")
+                rest = " ".join(w for w in words if w not in ("מוצר", *_SWATCHES))
                 items = self._prod_find(f"{named['number']} {rest}".strip(), "work,here")
                 if len(items) != 1:
                     self._say(from_number, "לא שמרתי את התמונה. " + (
@@ -622,13 +634,15 @@ class ProductionMixin:
             else:
                 item = session["item"]
                 with self._choices_lock:    # two photos sent together arrive in parallel
-                    fabric = caption == "בד" or (caption == "" and "photo_id" in session["photos"])
-                    session["photos"].append("fabric_photo_id" if fabric else "photo_id")
+                    part = caption if caption in _SWATCHES else ""
+                    if caption == "" and "photo_id" in session["photos"]:
+                        part = "חומר" if item.get("kind") == "נגרות" else "בד"
+                    session["photos"].append(part or "photo_id")
                     session["at"] = time.monotonic()
         except Exception as exc:
             self._prod_failed(from_number, exc, message_id)
             return True
-        label = "תמונת הבד" if fabric else "תמונת המוצר"
+        label = f"תמונת ה{part}" if part else "תמונת המוצר"
         try:
             ext = "png" if "png" in mime else "jpg"
             media = self.wc_client.upload_media(image, f"production-{uuid.uuid4().hex}.{ext}", mime)
@@ -637,7 +651,8 @@ class ProductionMixin:
             media = None
         try:
             if media:
-                self.production.update(item["id"], **{"fabric_photo_id" if fabric else "photo_id": media})
+                self.production.update(item["id"], **(
+                    {"fabric_photo_id": media, "swatch_label": part} if part else {"photo_id": media}))
         except Exception as exc:
             logger.error(f"[production] photo not linked: {exc}")
             media = None

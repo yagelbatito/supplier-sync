@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Smadar - מעקב ייצור אישי
  * Description: הזנת הזמנות בייצור אישי, הפקת הזמנה ליצרן ומעקב. אותם נתונים זמינים גם בבוט הוואטסאפ.
- * Version: 1.0
+ * Version: 1.1
  *
  * One private table, one page (wp-admin/admin-post.php?action=smadar_production)
  * and these routes, shared by the page and the WhatsApp bot:
@@ -12,7 +12,11 @@
  *   POST /wp-json/smadar/v1/production/<id>     update an item
  *
  * Security: everything needs a WordPress login that may manage the shop. Rows
- * are never deleted: a cancelled item is only marked.
+ * are never deleted: a deleted item is only marked "cancelled", so it can be restored.
+ *
+ * `swatches` holds the photos of the fabric, the material and the leg, one
+ * "attachment id|label" line each. (fabric_photo_id is the single photo of
+ * version 1.0; its value was moved to `swatches`.)
  */
 if (!defined('ABSPATH')) { exit; }
 
@@ -29,12 +33,12 @@ if (!function_exists('smadar_production_table')) {
             'grp' => 40, 'order_no' => 20, 'customer' => 120, 'phone' => 30, 'city' => 80,
             'product' => 200, 'qty' => 20, 'kind' => 20, 'maker' => 60, 'material' => 200,
             'material_qty' => 60, 'leg' => 80, 'notes' => 2000, 'due' => 10,
-            'ordered_by' => 40, 'order_date' => 10,
+            'ordered_by' => 40, 'order_date' => 10, 'cost' => 12, 'maker_notes' => 2000,
         );
     }
 
     function smadar_production_install() {
-        if (get_option('smadar_production_db') === '1') { return; }
+        if (get_option('smadar_production_db') === '2') { return; }
         global $wpdb;
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         $table = smadar_production_table();
@@ -63,6 +67,9 @@ if (!function_exists('smadar_production_table')) {
   changed_at varchar(19) NOT NULL DEFAULT '',
   ordered_by varchar(40) NOT NULL DEFAULT '',
   order_date varchar(10) NOT NULL DEFAULT '',
+  cost varchar(12) NOT NULL DEFAULT '',
+  maker_notes text NOT NULL,
+  swatches text NOT NULL,
   arrived_at varchar(19) NOT NULL DEFAULT '',
   delivered_at varchar(19) NOT NULL DEFAULT '',
   updated_at varchar(19) NOT NULL DEFAULT '',
@@ -71,9 +78,33 @@ if (!function_exists('smadar_production_table')) {
   KEY order_no (order_no),
   KEY status (status)
 ) " . $wpdb->get_charset_collate() . ';');
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) === $table) {
-            update_option('smadar_production_db', '1');
+        if (count(array_intersect(array('cost', 'maker_notes', 'swatches'), (array) $wpdb->get_col("SHOW COLUMNS FROM $table"))) < 3) { return; }
+        $old = $wpdb->get_results("SELECT id, kind, fabric_photo_id FROM $table WHERE fabric_photo_id > 0 AND swatches = ''", ARRAY_A);
+        foreach ((array) $old as $row) {
+            $line = $row['fabric_photo_id'] . '|' . ($row['kind'] === 'נגרות' ? 'חומר' : 'בד') . "\n";
+            $wpdb->update($table, array('swatches' => $line, 'fabric_photo_id' => 0), array('id' => $row['id']));
         }
+        update_option('smadar_production_db', '2');
+    }
+
+    /** "12|label" lines → list of photos. */
+    function smadar_production_swatches($text) {
+        $out = array();
+        foreach (explode("\n", (string) $text) as $line) {
+            $part = explode('|', $line, 2);
+            if ((int) $part[0]) { $out[] = array('id' => (int) $part[0], 'label' => isset($part[1]) ? $part[1] : ''); }
+        }
+        return $out;
+    }
+
+    function smadar_production_swatch_line($id, $label) {
+        $label = is_scalar($label) ? str_replace('|', ' ', sanitize_text_field((string) $label)) : '';
+        $id = absint($id);
+        return $id && get_post_type($id) === 'attachment' ? $id . '|' . mb_substr($label, 0, 60) . "\n" : '';
+    }
+
+    function smadar_production_thumb($id) {
+        return (string) (wp_get_attachment_image_url($id, 'medium') ?: wp_get_attachment_url($id));
     }
 
     function smadar_production_allowed() {
@@ -82,11 +113,17 @@ if (!function_exists('smadar_production_table')) {
 
     function smadar_production_out($row) {
         $row['id'] = (int) $row['id'];
-        foreach (array('photo', 'fabric_photo') as $name) {
-            $id = (int) $row[$name . '_id'];
-            $row[$name . '_id'] = $id;
-            $row[$name . '_url'] = $id ? (string) wp_get_attachment_url($id) : '';
+        $id = $row['photo_id'] = (int) $row['photo_id'];
+        $row['photo_url'] = $id ? (string) wp_get_attachment_url($id) : '';
+        $row['photo_thumb'] = $id ? smadar_production_thumb($id) : '';
+        $list = array();
+        foreach (smadar_production_swatches($row['swatches']) as $one) {
+            $src = (string) wp_get_attachment_url($one['id']);
+            if ($src) { $list[] = $one + array('url' => $src, 'thumb' => smadar_production_thumb($one['id'])); }
         }
+        $row['swatches'] = $list;
+        unset($row['fabric_photo_id']);
+        $row['fabric_photo_url'] = $list ? $list[0]['url'] : '';
         return $row;
     }
 
@@ -102,11 +139,19 @@ if (!function_exists('smadar_production_table')) {
         foreach (smadar_production_fields() as $name => $max) {
             $value = $req->get_param($name);
             if ($value === null || !is_scalar($value)) { continue; }
-            $value = $name === 'notes' ? sanitize_textarea_field($value) : sanitize_text_field($value);
+            $value = in_array($name, array('notes', 'maker_notes'), true) ? sanitize_textarea_field($value) : sanitize_text_field($value);
             $data[$name] = mb_substr($value, 0, $max);
         }
-        foreach (array('photo_id', 'fabric_photo_id') as $name) {
-            if ($req->get_param($name) !== null) { $data[$name] = absint($req->get_param($name)); }
+        if (isset($data['cost'])) {
+            $data['cost'] = str_replace(',', '', $data['cost']);
+            if (!preg_match('/^\d{1,8}(\.\d{1,2})?$/', $data['cost'])) { $data['cost'] = ''; }
+        }
+        if ($req->get_param('photo_id') !== null) { $data['photo_id'] = absint($req->get_param('photo_id')); }
+        if (is_array($req->get_param('swatches'))) {       // the page sends the whole list
+            $data['swatches'] = '';
+            foreach (array_slice($req->get_param('swatches'), 0, 12) as $one) {
+                if (is_array($one)) { $data['swatches'] .= smadar_production_swatch_line($one['id'] ?? 0, $one['label'] ?? ''); }
+            }
         }
         return $data;
     }
@@ -154,7 +199,7 @@ if (!function_exists('smadar_production_table')) {
         global $wpdb;
         $table = smadar_production_table();
         $uid = sanitize_text_field((string) $req->get_param('uid'));
-        $data = smadar_production_in($req) + array('notes' => '');
+        $data = smadar_production_in($req) + array('notes' => '', 'maker_notes' => '', 'swatches' => '');
         if ($uid === '' || strlen($uid) > 80 || empty($data['order_no']) || empty($data['product']) || empty($data['grp'])) {
             return new WP_Error('bad_item', 'uid, grp, order_no and product are required', array('status' => 400));
         }
@@ -177,8 +222,9 @@ if (!function_exists('smadar_production_table')) {
     function smadar_production_drop_photo($id) {
         global $wpdb;
         if (!$id || strpos(basename((string) get_attached_file($id)), 'production-') !== 0) { return; }
-        $used = $wpdb->get_var($wpdb->prepare(
-            'SELECT COUNT(*) FROM ' . smadar_production_table() . ' WHERE photo_id = %d OR fabric_photo_id = %d', $id, $id));
+        $used = $wpdb->get_var($wpdb->prepare(      // a duplicated item shares its photos
+            'SELECT COUNT(*) FROM ' . smadar_production_table()
+            . " WHERE photo_id = %d OR CONCAT('\n', swatches) LIKE %s", $id, "%\n" . $id . '|%'));
         if ($used === '0') { wp_delete_attachment($id, true); }
     }
 
@@ -192,7 +238,7 @@ if (!function_exists('smadar_production_table')) {
         // The order itself changed (not its status). Filling in who makes or took it, or a first photo, is no change.
         foreach ($data as $name => $value) {
             if ((string) $row[$name] === (string) $value) { continue; }
-            $filling = in_array($name, array('maker', 'kind', 'ordered_by', 'photo_id', 'fabric_photo_id'), true) && !$row[$name];
+            $filling = in_array($name, array('maker', 'kind', 'ordered_by', 'photo_id', 'swatches', 'cost'), true) && !$row[$name];
             if (!$filling && !in_array($name, array('grp', 'phone', 'due'), true)) { $data['changed_at'] = $now; break; }
         }
         if ($status !== null) {
@@ -203,15 +249,27 @@ if (!function_exists('smadar_production_table')) {
             if ($status === 'work') { $data['arrived_at'] = ''; $data['delivered_at'] = ''; }
             if ($status === 'here') { $data['delivered_at'] = ''; }
             if (in_array($status, array('here', 'done'), true) && $row['arrived_at'] === '') { $data['arrived_at'] = $now; }
-            if ($status === 'done') { $data['delivered_at'] = $now; }
+            $restored = $row['status'] === 'cancelled' && $row['delivered_at'] !== '';
+            if ($status === 'done' && !$restored) { $data['delivered_at'] = $now; }
         }
         if ($req->get_param('sent')) { $data['sent_at'] = $now; }   // the order sheet went to the maker
         $data['updated_at'] = $now;
         if ($wpdb->update(smadar_production_table(), $data, array('id' => (int) $row['id'])) === false) {
             return new WP_Error('db', 'write failed', array('status' => 500));
         }
-        foreach (array('photo_id', 'fabric_photo_id') as $name) {
-            if (isset($data[$name]) && (int) $row[$name] !== $data[$name]) { smadar_production_drop_photo((int) $row[$name]); }
+        // One photo from the bot is added in one statement: two sent together arrive in parallel.
+        $line = smadar_production_swatch_line($req->get_param('fabric_photo_id'),
+            $req->get_param('swatch_label') ?? ($row['kind'] === 'נגרות' ? 'חומר' : 'בד'));
+        if ($line !== '' && !$wpdb->query($wpdb->prepare(
+                'UPDATE ' . smadar_production_table() . ' SET swatches = CONCAT(swatches, %s) WHERE id = %d', $line, $row['id']))) {
+            return new WP_Error('db', 'write failed', array('status' => 500));
+        }
+        if (isset($data['photo_id']) && (int) $row['photo_id'] !== $data['photo_id']) { smadar_production_drop_photo((int) $row['photo_id']); }
+        if (isset($data['swatches'])) {
+            $kept = wp_list_pluck(smadar_production_swatches($data['swatches']), 'id');
+            foreach (smadar_production_swatches($row['swatches']) as $one) {
+                if (!in_array($one['id'], $kept, true)) { smadar_production_drop_photo($one['id']); }
+            }
         }
         return smadar_production_reply(smadar_production_out(smadar_production_row((int) $row['id'])));
     }

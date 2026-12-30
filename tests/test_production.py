@@ -255,3 +255,32 @@ def test_summary_of_a_maker_added_later(shop):
     tell(shop, "2")
     tell(shop, "סיום")
     assert "*רוני* (1)" in tell(shop, "הזמנות רוני")
+
+
+def test_cost_and_maker_only_notes_stay_out_of_the_customer_notes(shop):
+    got = pr.parse_note(NOTE + "\nעלות: 1,350 ₪\nליצרן: דחוף\nהערה ליצרן: לחזק את הרגל")
+    assert got["cost"] == "1350" and got["maker_notes"] == "דחוף\nלחזק את הרגל"
+    assert got["notes"] == pr.parse_note(NOTE)["notes"]
+    reply = pr.card_text({**got, "status": "work"})
+    assert "עלות ליחידה: 1350 ₪" in reply and "ליצרן בלבד: דחוף" in reply
+
+
+def test_several_material_photos(shop):
+    both(shop)
+    tell(shop, "סיום")
+    sent = []
+    keep = shop.production.update
+    shop.production.update = lambda item_id, **data: sent.append((item_id, data)) or keep(item_id, **data)
+    assert "תמונת הרגל נשמרה" in photo(shop, "ייצור 7733 שולחן רגל")
+    assert "תמונת הפלטה נשמרה" in photo(shop, "ייצור 7733 שולחן פלטה")
+    assert sent == [(2, {"fabric_photo_id": 55, "swatch_label": "רגל"}), (2, {"fabric_photo_id": 55, "swatch_label": "פלטה"})]
+
+
+def test_details_send_every_photo(shop):
+    tell(shop, TABLE)
+    tell(shop, "סיום")
+    shop.production.rows[0].update(photo_url="http://x/p", swatches=[{"url": "http://x/a", "label": "פלטה"}, {"url": "http://x/b", "label": "רגל"}])
+    sent = []
+    shop.wa.send_image = lambda to, url, caption="": sent.append((url, caption))
+    tell(shop, "ייצור 7733")
+    assert sent == [("http://x/p", "שולחן סלון"), ("http://x/a", "פלטה: שולחן סלון"), ("http://x/b", "רגל: שולחן סלון")]

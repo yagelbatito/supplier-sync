@@ -33,4 +33,13 @@ dialog h2{margin-top:0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px
 .row{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
 .sheet{width:100%;border:1px solid var(--line);border-radius:8px;display:block}
 .has{display:flex;gap:10px;align-items:center;margin-top:6px}.has[hidden]{display:none}.now{height:72px;max-width:130px;object-fit:cover;border-radius:6px;display:block}
-@media(max-width:640px){nav{grid-template-columns:1fr 1fr}.card{grid-template-columns:64px 1fr}.pic{width:64px;height:64px}.act{grid-column:1/-1;flex-direction:row;flex-wrap:wrap}.act button{flex:1}.grid{grid-template-columns:1fr}}
+.has input{flex:1;min-width:0}.has .now{flex:none;max-width:90px}
+.mini{display:grid;grid-template-columns:1fr 1fr;gap:4px}.mini .pic{width:40px;height:40px;border-radius:5px}
+.links{display:flex;gap:10px;flex-wrap:wrap}
+.inner{background:#f1efe9;border-radius:6px;padding:4px 8px;white-space:pre-line}
+.copy{background:var(--workbg);color:var(--work);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:14px;font-weight:600}
+.sheet+.sheet{margin-top:10px}
+button.danger{background:var(--late);border-color:var(--late);color:#fff}
+.undo{display:flex;gap:12px;align-items:center;justify-content:space-between;background:var(--ink);color:#fff;border-radius:8px;padding:8px 12px;margin:10px 0}.undo[hidden]{display:none}.undo button{color:var(--ink)}
+h2 button{font-size:15px;font-weight:400;margin-inline-start:8px}
+@media(max-width:640px){.mini .pic{width:30px;height:30px}nav{grid-template-columns:1fr 1fr}.card{grid-template-columns:64px 1fr}.pics>a .pic,.nopic{width:64px;height:64px}.act{grid-column:1/-1;flex-direction:row;flex-wrap:wrap}.act button{flex:1}.grid{grid-template-columns:1fr}}
