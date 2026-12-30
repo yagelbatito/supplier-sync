@@ -1,106 +1,69 @@
 # -*- coding: utf-8 -*-
-"""Erase the name 'מוריאל אומנות' from the photos of Muriel products on the store.
+"""One-off: replace the phone number in the product descriptions. Not for main.
 
-Only the name is painted over; the dimensions stay. Each photo is made from the
-original in Muriel's catalog, so photos an older script cropped get their
-dimensions back too. The replaced photos stay in the media library and are
-remembered on the product, so --undo can bring them back.
-
-    python muriel_erase_name.py                  # preview: before/after sheets, no changes
-    python muriel_erase_name.py --apply [--limit=20]
-    python muriel_erase_name.py --undo
-"""
-import re
+Raw descriptions are read (context=edit) right before writing, and only the
+number itself changes. Safe to run again: finished products no longer match."""
 import sys
 import time
 import warnings
-from pathlib import Path
 
 warnings.filterwarnings("ignore")
-import requests
-from dotenv import load_dotenv
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-
-load_dotenv()
 from src.core.config_loader import load_app_settings
-from src.suppliers.muriel_name import erase_name_bytes
-from src.suppliers.photo_swap import SLEEP, Sheets, supplier_products, swap_main_photo, undo
 from src.woocommerce.client import WooCommerceClient
-from src.woocommerce.owner_lock import meta_value
 
-ORIGINALS = "_mur_original_images"      # image ids before the name was erased
-CATALOG = "https://muriel-art-catalog.vercel.app/img/v/{}.webp"
-PREVIEW_DIR = Path("muriel_preview")
-
-
-def is_supplier_photo(product):
-    """The main photo came from the catalog (p0172.webp), or is an old crop of it.
-    A photo the owner replaced by hand has another name and is never touched."""
-    catalog_id = product["sku"].removeprefix("MUR-")
-    images = product.get("images") or []
-    name = images[0]["src"].rsplit("/", 1)[-1].lower() if images else ""
-    return bool(re.fullmatch(rf"(mur-)?{re.escape(catalog_id)}(-clean)?(-\d+)?\.(webp|jpe?g)", name))
+OLD, NEW = "050-5766659", "053-3221955"
+FIELDS = ("description", "short_description")
+apply = "--apply" in sys.argv
+limit = next((int(a.split("=")[1] or 0) for a in sys.argv if a.startswith("--limit=")), 0)
+s = load_app_settings()
+c = WooCommerceClient(url=s.woocommerce_url, consumer_key=s.woocommerce_key, consumer_secret=s.woocommerce_secret,
+                      wp_user=s.wp_user, wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=not apply)
 
 
-def main():
-    apply, limit = "--apply" in sys.argv, 0
-    for a in sys.argv:
-        if a.startswith("--limit="):
-            limit = int(a.split("=")[1] or 0)
-    s = load_app_settings()
-    client = WooCommerceClient(url=s.woocommerce_url, consumer_key=s.woocommerce_key,
-                               consumer_secret=s.woocommerce_secret, wp_user=s.wp_user,
-                               wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=False)
-    if "--undo" in sys.argv:
-        undo(client, "MUR-", ORIGINALS)
-        return
-    web = requests.Session()
-    web.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120"
-    web.mount("https://", HTTPAdapter(max_retries=Retry(
-        total=4, backoff_factor=1.5, status_forcelist=[429, 500, 502, 503, 504])))
-
-    def download(url):
-        r = web.get(url, timeout=40)
-        r.raise_for_status()
-        return r.content
-
-    stats = {"products": 0, "done_before": 0, "other_photo": 0, "with_name": 0, "changed": 0, "failed": 0}
-    sheets = Sheets(PREVIEW_DIR)
-    failures_in_a_row = 0
-    for p in list(supplier_products(client, "MUR-")):
-        stats["products"] += 1
-        if meta_value(p, ORIGINALS):
-            stats["done_before"] += 1
-            continue
-        if not is_supplier_photo(p):
-            stats["other_photo"] += 1
-            continue
+def tries(call):
+    for wait in (5, 20, 60, None):
         try:
-            raw = download(CATALOG.format(p["sku"].removeprefix("MUR-")))
-            new = erase_name_bytes(raw)
-            if new:
-                stats["with_name"] += 1
-                print(f"  name found: {p['sku']}", flush=True)
-                if apply:
-                    swap_main_photo(client, p, new, f"{p['sku'].lower()}-sizes.jpg", ORIGINALS)
-                    stats["changed"] += 1
-                    time.sleep(SLEEP)
-                else:
-                    sheets.add(p["sku"], raw, new)
-            failures_in_a_row = 0
+            return call()
         except Exception as exc:
-            stats["failed"] += 1
-            failures_in_a_row += 1
-            print(f"  FAIL {p['sku']}: {str(exc)[:90]}", flush=True)
-            if failures_in_a_row >= 5:
-                print(stats, flush=True)
-                sys.exit("Stopped: 5 failures in a row, a site is probably blocking us.")
-        if limit and stats["with_name"] >= limit:
-            break
-    sheets.save()
-    print(f"\n=== {'APPLIED' if apply else 'PREVIEW, nothing changed'} ===\n{stats}", flush=True)
+            print("  retry:", str(exc).split("?")[0][:120], flush=True)
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
-if __name__ == "__main__":
-    main()
+seen = found = changed = failed = other = page = 0
+while True:
+    page += 1
+    batch = tries(lambda: c.get("products", params={"per_page": 50, "page": page, "status": "any", "orderby": "id",
+                                                    "order": "asc", "context": "edit",
+                                                    "_fields": "id,sku,description,short_description"}))
+    todo = []
+    for p in batch:
+        seen += 1
+        new = {f: p[f].replace(OLD, NEW) for f in FIELDS if OLD in (p.get(f) or "")}
+        if new:
+            todo.append({"id": p["id"], **new})
+        elif any("5766659" in (p.get(f) or "") for f in FIELDS):
+            other += 1
+            print("  OTHER FORM", p["id"], p["sku"], flush=True)
+    if limit:
+        todo = todo[:max(0, limit - found)]
+    found += len(todo)
+    if todo and apply:
+        want = {t["id"]: t for t in todo}
+        for r in tries(lambda: c.post("products/batch", {"update": todo}))["update"]:
+            if r.get("error") or NEW not in r.get("description", "") + r.get("short_description", ""):
+                failed += 1
+                print("  FAIL", r.get("id"), str(r.get("error"))[:120], flush=True)
+            else:
+                changed += 1
+        if limit:
+            for i, t in want.items():
+                back = c.get(f"products/{i}", params={"context": "edit", "_fields": "id,sku,description,short_description"})
+                print("  SAMPLE", i, back["sku"], "exact:", all(back[f] == t[f] for f in FIELDS if f in t), flush=True)
+    if page % 20 == 0:
+        print(f"  page {page}: seen={seen} found={found} changed={changed} failed={failed}", flush=True)
+    if len(batch) < 50 or (limit and found >= limit):
+        break
+print(f"=== {'APPLIED' if apply else 'PREVIEW'} seen={seen} found={found} changed={changed} failed={failed} other={other} ===")
+sys.exit(1 if failed else 0)
