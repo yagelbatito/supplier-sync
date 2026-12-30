@@ -20,6 +20,8 @@ c = WooCommerceClient(url=s.woocommerce_url, consumer_key=s.woocommerce_key, con
 if "--undo" in sys.argv:
     undo(c, "MMS-", KEY); sys.exit()
 plan = json.load(open("mms_photo_plan.json"))
+only = os.getenv("ONLY", "")
+if only: plan = {k: v for k, v in plan.items() if k in only.split(",")}
 skip = set(filter(None, os.getenv("SKIP", "").split(",")))
 z = download_zip(os.environ["MMS_DROPBOX_URL"]); names = set(z.namelist())
 todo = [p for p in supplier_products(c, "MMS-") if p.get("images") and p["sku"][4:] in plan and p["sku"][4:] not in skip and not meta_value(p, KEY)]
@@ -33,7 +35,7 @@ def make(p):
         with lock: raw = z.read(d["file"])
         img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
         if list(img.shape[:2]) != d["size"]: return "changed", None, None
-        out = clean_photo.clean(img, d["circle"], d["boxes"])
+        out = clean_photo.clean(img, d["circle"], d["boxes"], d.get("tight", False))
         return "ok", raw, cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
     except Exception as e: return "error " + str(e)[:80], None, None
 import threading; lock = threading.Lock()

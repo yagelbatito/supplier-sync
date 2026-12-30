@@ -46,6 +46,7 @@ jobs:
           VERIFY_SSL: "false"
           MODE: ${{ inputs.mode }}
           OMP_NUM_THREADS: "2"
+          ONLY: "134300,148700,161900,089700,156000"
           LIMIT: ${{ inputs.limit }}
         run: |
           ARGS=()

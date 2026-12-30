@@ -89,7 +89,7 @@ def fill(img, mask):
     return out
 
 
-def clean(img, circle=None, boxes=()):
+def clean(img, circle=None, boxes=(), tight=False):
     """circle and boxes are measured on the picture with its longer side at 1000."""
     k = min(1, 1900 / max(img.shape[:2]))
     img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else img
@@ -97,8 +97,9 @@ def clean(img, circle=None, boxes=()):
     mask = np.zeros(img.shape[:2], np.uint8)
     if circle:
         x, y, r = (v * q for v in circle)
-        cv2.circle(mask, (round(x), round(y)), round(r * 1.15), 255, -1)
-        cv2.circle(mask, (round(x + .06 * r), round(y + .08 * r)), round(r * 1.12), 255, -1)
+        cv2.circle(mask, (round(x), round(y)), round(r * (1.03 if tight else 1.15)), 255, -1)
+        if not tight:
+            cv2.circle(mask, (round(x + .06 * r), round(y + .08 * r)), round(r * 1.12), 255, -1)
     for x0, y0, x1, y1 in boxes:
         cv2.rectangle(mask, (int(x0 * q), int(y0 * q)), (int(x1 * q), int(y1 * q)), 255, -1)
     top, colour = strip_top(img)
