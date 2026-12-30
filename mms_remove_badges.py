@@ -7,34 +7,45 @@ colour. The vision model confirms each sticker before it is removed and looks at
 the photo again afterwards. Photos it isn't happy with are listed for manual
 work and left as they are. Prices are not touched.
 
+The originals come from the supplier's Dropbox folder (MMS_DROPBOX_URL), the same
+place the sync reads: the store's host doesn't let a server read its photo files.
+A photo is replaced when the original carries a sticker, or when the supplier
+changed the original after it was uploaded (the store may show the older picture,
+sticker included).
+
     python mms_remove_badges.py                  # preview: before/after sheets, no changes
     python mms_remove_badges.py --apply [--limit=20]
     python mms_remove_badges.py --undo
 """
+import base64
+import io
 import os
+import re
 import sys
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
 import cv2
 import numpy as np
-import requests
 from dotenv import load_dotenv
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from PIL import Image
 
 load_dotenv()
 from src.core.config_loader import load_app_settings
 from src.enrichment.openai_client import OpenAIClient
 from src.suppliers.mms_image_clean import has_sticker, strip_badge
+from src.suppliers.mms_supplier import _sku_from_name, crop_banner, download_zip
 from src.suppliers.photo_swap import SLEEP, Sheets, supplier_products, swap_main_photo, undo
-from src.woocommerce.client import WooCommerceClient, site_access_headers
+from src.woocommerce.client import WooCommerceClient
 from src.woocommerce.owner_lock import meta_value
 
 ORIGINALS = "_mms_original_images"      # image ids before the sticker was removed
 PREVIEW_DIR = Path("mms_preview")
+CLEAN_IMPORTS_SINCE = datetime(2026, 12, 26, 21)     # from here on the sync itself removed every sticker
 
 
 def clean_photo(raw, ai):
@@ -49,6 +60,35 @@ def clean_photo(raw, ai):
         return ("clean", None) if left is False else ("manual", None)
     ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 92])
     return ("removed" if left is False else "manual"), buf.tobytes()
+
+
+def originals(archive):
+    """{sku: zip entry} by the number in the file's name; the newest when there are several."""
+    found = {}
+    for info in archive.infolist():
+        sku = _sku_from_name(info.filename)
+        if sku and re.search(r"\.(jpe?g|png)$", info.filename, re.I) \
+                and (sku not in found or info.date_time > found[sku].date_time):
+            found[sku] = info
+    return found
+
+
+def finish(raw):
+    """Crop the supplier's banner and shrink, exactly like the sync does."""
+    im = crop_banner(Image.open(io.BytesIO(raw)).convert("RGB"))
+    im.thumbnail((1600, 1600), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+def print_sheets():
+    """The sheets as text in the log, for a reader who can't download the attachment."""
+    for path in sorted(PREVIEW_DIR.glob("*.jpg")):
+        ok, buf = cv2.imencode(".jpg", cv2.imread(str(path)), [cv2.IMWRITE_JPEG_QUALITY, 72])
+        text = base64.b64encode(buf).decode()
+        for i in range(0, len(text), 8000):
+            print(f"SHEET {path.name} {text[i:i + 8000]}", flush=True)
 
 
 def main():
@@ -66,52 +106,63 @@ def main():
     ai = OpenAIClient(os.getenv("OPENAI_API_KEY", ""), model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
     if not ai.available:
         sys.exit("OPENAI_API_KEY is needed to confirm the stickers.")
-    web = requests.Session()
-    web.mount("https://", HTTPAdapter(max_retries=Retry(
-        total=4, backoff_factor=1.5, status_forcelist=[429, 500, 502, 503, 504])))
-    store = s.woocommerce_url.split("//")[-1].split("/")[0]
+    archive = download_zip(os.environ["MMS_DROPBOX_URL"])
+    files = originals(archive)
+    originals_bytes = {sku: (archive.read(info), datetime(*info.date_time)) for sku, info in files.items()}
+    products = [p for p in supplier_products(client, "MMS-") if p.get("images")]
+    print(f"{len(products)} products with a photo, {len(files)} originals", flush=True)
 
-    def download(url):
-        own = url.split("//")[-1].split("/")[0] == store
-        r = web.get(url, timeout=40, allow_redirects=False, headers=site_access_headers() if own else {})
-        r.raise_for_status()
-        return r.content
+    stats = dict.fromkeys(("clean", "removed", "newer_original", "manual", "done_before", "no_original", "failed"), 0)
+    sheets, notes = Sheets(PREVIEW_DIR), {"manual": [], "no_original": [], "failed": []}
 
-    stats = {"products": 0, "clean": 0, "removed": 0, "manual": 0, "done_before": 0, "failed": 0}
-    sheets, manual = Sheets(PREVIEW_DIR), []
-    failures_in_a_row = 0
-    for p in list(supplier_products(client, "MMS-")):
-        if not p.get("images"):
-            continue
-        stats["products"] += 1
-        if meta_value(p, ORIGINALS):
-            stats["done_before"] += 1
-            continue
+    def check(p):
+        """(result, before, after) for one product. Nothing is written here."""
+        sku = p["sku"].split("-", 1)[1]
+        uploaded = datetime.fromisoformat(p["images"][0]["date_created_gmt"])
+        if meta_value(p, ORIGINALS) or uploaded >= CLEAN_IMPORTS_SINCE:
+            return "done_before", None, None
+        if sku not in originals_bytes:
+            return "no_original", None, None
+        raw, changed = originals_bytes[sku]
+        result, new = clean_photo(raw, ai)
+        if result == "clean" and changed > uploaded:
+            result, new = "newer_original", raw
+        return result, raw, finish(new) if new else None
+
+    def safe(p):
         try:
-            raw = download(p["images"][0]["src"])
-            result, new = clean_photo(raw, ai)
-            if result == "removed" and apply:
-                swap_main_photo(client, p, new, f"{p['sku'].lower()}-photo.jpg", ORIGINALS)
-                time.sleep(SLEEP)
-            elif new:
-                sheets.add(p["sku"] + (" MANUAL" if result == "manual" else ""), raw, new)
-            stats[result] += 1
-            if result == "manual":
-                manual.append(f"{p['sku']}  {p.get('name', '')}")
-            failures_in_a_row = 0
+            return check(p)
         except Exception as exc:
-            stats["failed"] += 1
-            failures_in_a_row += 1
-            print(f"  FAIL {p['sku']}: {str(exc)[:90]}", flush=True)
-            if failures_in_a_row >= 5:
-                print(stats, flush=True)
-                sys.exit("Stopped: 5 failures in a row, a site is probably blocking us.")
-        if limit and stats["removed"] >= limit:
-            break
+            return "failed", str(exc)[:90], None
+
+    with ThreadPoolExecutor(4) as pool:
+        for p, (result, before, after) in zip(products, pool.map(safe, products)):
+            line = f"{p['sku']}  {p.get('name', '')}"
+            if result in ("removed", "newer_original") and apply:
+                if limit and stats["removed"] + stats["newer_original"] >= limit:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    break
+                try:
+                    swap_main_photo(client, p, after, f"{p['sku'].lower()}-photo.jpg", ORIGINALS)
+                    time.sleep(SLEEP)
+                except Exception as exc:
+                    result, before = "failed", str(exc)[:90]
+            elif after:
+                sheets.add(p["sku"] + {"manual": " MANUAL", "newer_original": " NEWER"}.get(result, ""), before, after)
+            stats[result] += 1
+            if result in notes:
+                notes[result].append(line + (f"  {before}" if result == "failed" else ""))
+            if apply and stats["failed"] >= 10:
+                print("Stopped after 10 failures.", flush=True)
+                pool.shutdown(wait=False, cancel_futures=True)
+                break
     sheets.save()
-    if manual:
-        print("\nNeed manual work (left as they are):\n  " + "\n  ".join(manual), flush=True)
+    for name, lines in notes.items():
+        if lines:
+            print(f"\n{name} (left as they are):\n  " + "\n  ".join(lines), flush=True)
     print(f"\n=== {'APPLIED' if apply else 'PREVIEW, nothing changed'} ===\n{stats}", flush=True)
+    if not apply:
+        print_sheets()
 
 
 if __name__ == "__main__":

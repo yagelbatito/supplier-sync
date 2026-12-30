@@ -38,6 +38,7 @@ jobs:
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: "gpt-4o-mini"
+          MMS_DROPBOX_URL: ${{ secrets.MMS_DROPBOX_URL }}
           VERIFY_SSL: "false"
           MODE: ${{ inputs.mode }}
           LIMIT: ${{ inputs.limit }}
