@@ -28,6 +28,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -r requirements.txt
+      - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: |
+          curl -sSL -o big-lama.pt https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt
+          echo "e3aa4aaa15225a33ec84f9f4bc47e500  big-lama.pt" | md5sum -c
       - name: Run
         env:
           WOOCOMMERCE_URL: ${{ secrets.WOOCOMMERCE_URL }}
@@ -41,6 +45,7 @@ jobs:
           MMS_DROPBOX_URL: ${{ secrets.MMS_DROPBOX_URL }}
           VERIFY_SSL: "false"
           MODE: ${{ inputs.mode }}
+          OMP_NUM_THREADS: "2"
           LIMIT: ${{ inputs.limit }}
         run: |
           ARGS=()

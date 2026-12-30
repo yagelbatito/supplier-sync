@@ -1,43 +1,56 @@
-# one-off, read-only: which original belongs to which product, and the originals that carry a sticker
-import base64, io, json, os, re, sys, warnings
+"""One-off: replace M.M.S store photos with clean ones made from the supplier's originals,
+by the reviewed plan in mms_photo_plan.json. Preview by default; --apply; --undo."""
+import base64, io, json, os, sys, time, warnings
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 warnings.filterwarnings("ignore")
 import cv2, numpy as np
-from openai import OpenAI
-from PIL import Image
 from src.core.config_loader import load_app_settings
-from src.enrichment.openai_client import OpenAIClient
-from src.suppliers.mms_image_clean import find_badge, has_sticker
-from src.suppliers.mms_supplier import _ocr, download_zip
-from src.suppliers.photo_swap import supplier_products
+from src.suppliers.mms_supplier import download_zip
+from src.suppliers.photo_swap import SLEEP, Sheets, supplier_products, swap_main_photo, undo
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.owner_lock import meta_value
+import clean_photo
+KEY = "_mms_original_images"
+apply = "--apply" in sys.argv
+limit = next((int(a.split("=")[1] or 0) for a in sys.argv if a.startswith("--limit=")), 0)
 s = load_app_settings()
 c = WooCommerceClient(url=s.woocommerce_url, consumer_key=s.woocommerce_key, consumer_secret=s.woocommerce_secret,
-                      wp_user=s.wp_user, wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=True)
-ai = OpenAIClient(os.environ["OPENAI_API_KEY"], model="gpt-4o-mini"); raw_ai = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
-prods = {p["sku"].split("-", 1)[1]: p for p in supplier_products(c, "MMS-") if p.get("images")}
-for k, p in prods.items():
-    print("PROD " + json.dumps([k, p["images"][0]["date_created_gmt"], p["images"][0]["src"].split("/")[-1]]), flush=True)
-z = download_zip(os.environ["MMS_DROPBOX_URL"])
-files = [i for i in z.infolist() if re.search(r"\.(jpe?g|png)$", i.filename, re.I)]
-data = [(i, z.read(i)) for i in files]
-def one(a):
-    i, raw = a
+                      wp_user=s.wp_user, wp_app_password=s.wp_app_password, verify_ssl=s.verify_ssl, dry_run=False)
+if "--undo" in sys.argv:
+    undo(c, "MMS-", KEY); sys.exit()
+plan = json.load(open("mms_photo_plan.json"))
+skip = set(filter(None, os.getenv("SKIP", "").split(",")))
+z = download_zip(os.environ["MMS_DROPBOX_URL"]); names = set(z.namelist())
+todo = [p for p in supplier_products(c, "MMS-") if p.get("images") and p["sku"][4:] in plan and p["sku"][4:] not in skip and not meta_value(p, KEY)]
+todo.sort(key=lambda p: not plan[p["sku"][4:]]["circle"])        # sticker photos first
+print("to do", len(todo), "of", len(plan), flush=True)
+if limit: todo = todo[:limit]
+def make(p):
     try:
-        nums = [n for n in re.findall(r"\d{4,10}", i.filename.split("/")[-1]) if n in prods]
-        mkt = str(_ocr(raw_ai, raw, "gpt-4o-mini").get("mkt", ""))
+        d = plan[p["sku"][4:]]
+        if d["file"] not in names: return "gone", None, None
+        with lock: raw = z.read(d["file"])
         img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-        k = min(1, 1000 / max(img.shape[:2])); small = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-        circle, sure = find_badge(img)
-        full = has_sticker(img, ai)
-        crop = None
-        if circle:
-            x, y, r = circle; crop = has_sticker(img[max(0, int(y-1.2*r)):int(y+1.2*r), max(0, int(x-1.2*r)):int(x+1.2*r)], ai)
-        b = base64.b64encode(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 82])[1]).decode() if (full or crop or sure) else ""
-        return dict(f=i.filename, t=i.date_time, nums=nums, mkt=mkt, circle=[v*k for v in circle] if circle else None, sure=sure, full=full, crop=crop, size=img.shape[:2]), b
-    except Exception as e:
-        return dict(f=i.filename, err=str(e)[:80]), ""
-with ThreadPoolExecutor(6) as pool:
-    for n, (d, b) in enumerate(pool.map(one, data)):
-        print(f"FILE {n} " + json.dumps(d, ensure_ascii=False), flush=True)
-        for k in range(0, len(b), 8000): print(f"IMG {n} {b[k:k+8000]}", flush=True)
+        if list(img.shape[:2]) != d["size"]: return "changed", None, None
+        out = clean_photo.clean(img, d["circle"], d["boxes"])
+        return "ok", raw, cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes()
+    except Exception as e: return "error " + str(e)[:80], None, None
+import threading; lock = threading.Lock()
+sheets, done, bad = Sheets(Path("mms_preview")), 0, 0
+with ThreadPoolExecutor(3) as pool:
+    for p, (state, raw, new) in zip(todo, pool.map(make, todo)):
+        if state == "ok" and apply:
+            try: swap_main_photo(c, p, new, f"{p['sku'].lower()}-photo.jpg", KEY); time.sleep(SLEEP)
+            except Exception as e: state = "error " + str(e)[:80]
+        elif state == "ok": sheets.add(p["sku"] + (" *" if plan[p["sku"][4:]]["circle"] else ""), raw, new)
+        if state == "ok": done += 1; print("DONE" if apply else "OK", p["sku"], flush=True)
+        else:
+            bad += 1; print("FAIL", p["sku"], state, flush=True)
+            if bad >= 15: print("stopped"); pool.shutdown(wait=False, cancel_futures=True); break
+sheets.save()
+print(f"=== {'APPLIED' if apply else 'PREVIEW'} done={done} failed={bad} ===", flush=True)
+if not apply:
+    for f in sorted(Path("mms_preview").glob("*.jpg")):
+        t = base64.b64encode(cv2.imencode(".jpg", cv2.imread(str(f)), [cv2.IMWRITE_JPEG_QUALITY, 75])[1]).decode()
+        for i in range(0, len(t), 8000): print("SHEET", f.name, t[i:i + 8000], flush=True)
