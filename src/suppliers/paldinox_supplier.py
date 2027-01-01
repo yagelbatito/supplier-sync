@@ -9,9 +9,12 @@ import os
 from typing import Optional
 
 from src.core.config_loader import SupplierConfig
+from src.core.constants import META_SUPPLIER_PRODUCT_ID
 from src.models.product import SupplierProduct
 from src.scraping.http_client import HttpClient
+from src.suppliers import availability
 from src.suppliers.base_supplier import BaseSupplier
+from src.woocommerce.owner_lock import meta_value
 
 BASE = "https://b2b.paldinox.co.il"
 LOGIN_URL = f"{BASE}/AmPortal/api/Auth/login"
@@ -140,7 +143,23 @@ class PaldinoxSupplier(BaseSupplier):
         self.logger.info(f"Total scraped: {len(products)}")
         return products
 
-    def _fetch_page(self, page: int, page_size: int) -> list[dict]:
+    def missing_lookup(self):
+        """Ask the B2B catalog for one product code."""
+        def lookup(product):
+            code = str(meta_value(product, META_SUPPLIER_PRODUCT_ID) or "").strip()
+            if not code:
+                return availability.UNKNOWN
+            before, self.scrape_was_complete = self.scrape_was_complete, True
+            rows = self._fetch_page(1, 40, product_id=code)
+            failed, self.scrape_was_complete = not self.scrape_was_complete, before
+            if failed:
+                return availability.UNKNOWN
+            found = [r for r in rows if str(r.get("productID", "")).strip() == code]
+            in_stock = any(STOCK_MAP.get(r.get("stockStatus", 1), "instock") == "instock" for r in found)
+            return availability.ALIVE if in_stock else availability.GONE
+        return lookup
+
+    def _fetch_page(self, page: int, page_size: int, product_id: str = "") -> list[dict]:
         payload = {
             "amodatDocTypeID": 13,
             "departmentIDs": [],
@@ -148,7 +167,7 @@ class PaldinoxSupplier(BaseSupplier):
             "isDefaultsApplied": True,
             "page": page,
             "pageSize": page_size,
-            "productID": "",
+            "productID": product_id,
             "productName": "",
             "showOnlyClientProducts": False,
             "showOnlyDocProducts": False,
@@ -184,6 +203,7 @@ class PaldinoxSupplier(BaseSupplier):
 
             if not data.get("status"):
                 self.logger.error(f"API error: {data.get('message')}")
+                self.mark_scrape_incomplete(f"page {page} refused")
                 return []
 
             self.logger.info(
@@ -193,6 +213,7 @@ class PaldinoxSupplier(BaseSupplier):
 
         except Exception as exc:
             self.logger.error(f"API fetch failed page {page}: {exc}")
+            self.mark_scrape_incomplete(f"page {page} failed")
             return []
 
     def _get_image_url(self, image_name: str) -> str:

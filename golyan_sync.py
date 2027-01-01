@@ -22,6 +22,7 @@ Category rules live in config/golyan_mapping.py (add rules there, not here).
 import sys, io, math, time, collections
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", write_through=True)
 import warnings; warnings.filterwarnings("ignore")
+import requests
 from dotenv import load_dotenv; load_dotenv()
 
 import re as _re
@@ -36,6 +37,8 @@ from src.models.product import SupplierProduct
 from src.woocommerce.client import WooCommerceClient
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.product_service import ProductService
+from src.suppliers import availability, golyan_supplier
+from src.woocommerce.missing_products import check_missing
 from src.suppliers.golyan_supplier import fetch_all
 from config.golyan_mapping import FURNITURE_TARGETS, NEW_CATEGORIES, CLASSIFIER_HINTS
 
@@ -313,6 +316,12 @@ def main():
     print(f"\n=== APPLIED. created={created} updated={updated} dup-name-skipped={dup_name} "
           f"no-image={no_image} failed={failed} ===", flush=True)
 
+    seen = {stable_sku(supplier_key=SUPPLIER_KEY, product_id=k, product_url="", prefix=SKU_PREFIX): p["in_stock"]
+            for k, p in by_sku.items()}
+    with requests.Session() as http:
+        http.verify = False      # as in the catalog fetch
+        check_missing(c, "Golyan", SKU_PREFIX, seen, golyan_supplier.LAST_FETCH["complete"] and not LIMIT,
+                      availability.store_api(golyan_supplier.BASE, http), apply=APPLY)
 
 if __name__ == "__main__":
     main()

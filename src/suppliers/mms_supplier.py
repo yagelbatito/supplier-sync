@@ -120,6 +120,13 @@ def _sku_from_name(fn: str) -> str:
     return m[-1] if m else ""
 
 
+def file_numbers(share_url: str) -> set:
+    """Every catalog number printed in the folder's file names."""
+    names = download_zip(share_url).namelist()
+    return {n for name in names if name.lower().endswith((".jpg", ".jpeg", ".png"))
+            for n in re.findall(r"\d{4,7}", name.rsplit("/", 1)[-1])}
+
+
 def fetch_all(share_url: str, ai_client, ocr_model: str = "gpt-4o-mini", max_items: int = 0) -> list:
     """Download the Dropbox folder and OCR+crop every product image."""
     zf = download_zip(share_url)

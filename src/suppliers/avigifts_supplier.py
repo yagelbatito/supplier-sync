@@ -25,6 +25,8 @@ warnings.filterwarnings("ignore")
 logger = get_logger("supplier.avigifts")
 
 BASE = "https://avigifts.co.il"
+# Did the last fetch_all() read the catalog to its end?
+LAST_FETCH = {"complete": False}
 STORE_API = f"{BASE}/wp-json/wc/store/v1/products"
 UA = "Mozilla/5.0 (compatible; SmadarSync/1.0)"
 
@@ -67,7 +69,8 @@ def _normalize(raw: dict) -> Optional[dict]:
 def fetch_all(per_page: int = 100, max_pages: int = 0, delay: float = 0.3) -> list:
     """Fetch every product from the Avi Gifts Store API (paginated)."""
     out: list = []
-    page = 1
+    LAST_FETCH["complete"] = False
+    page, finished = 1, False
     with requests.Session() as h:
         h.headers.update({"Accept": "application/json", "User-Agent": UA})
         while True:
@@ -75,6 +78,7 @@ def fetch_all(per_page: int = 100, max_pages: int = 0, delay: float = 0.3) -> li
                 r = h.get(STORE_API, params={"per_page": per_page, "page": page},
                           timeout=40, verify=False)
                 if r.status_code == 400:      # past the last page
+                    finished = True
                     break
                 r.raise_for_status()
                 batch = r.json()
@@ -82,6 +86,7 @@ def fetch_all(per_page: int = 100, max_pages: int = 0, delay: float = 0.3) -> li
                 logger.warning(f"Avi Gifts page {page} failed: {exc}")
                 break
             if not batch:
+                finished = True
                 break
             for raw in batch:
                 p = _normalize(raw)
@@ -89,10 +94,12 @@ def fetch_all(per_page: int = 100, max_pages: int = 0, delay: float = 0.3) -> li
                     out.append(p)
             logger.info(f"Avi Gifts: fetched page {page} ({len(batch)}) — total {len(out)}")
             if len(batch) < per_page:
+                finished = True
                 break
             page += 1
             if max_pages and page > max_pages:
                 break
             time.sleep(delay)
+    LAST_FETCH["complete"] = bool(out) and finished
     logger.info(f"Avi Gifts fetch finished: {len(out)} products")
     return out

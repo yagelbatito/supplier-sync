@@ -36,9 +36,11 @@ from src.enrichment.openai_client import OpenAIClient
 from src.enrichment.product_classifier import ProductClassifier
 from src.enrichment.product_content_generator import ProductContentGenerator
 from src.models.product import SupplierProduct
+from src.suppliers import availability
 from src.suppliers import mms_supplier as mms
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
 from src.woocommerce.product_service import ProductService
 
 SUPPLIER_NAME = "M.M.S"
@@ -259,6 +261,11 @@ def main():
 
     print(f"\n=== APPLIED. created={created} updated={updated} failed={failed} excluded={excluded} ===", flush=True)
 
+    # A photo shows up under the number read from it and the numbers in its file name.
+    def in_folder():
+        return {f"{SKU_PREFIX}-{n}": True for n in {*by_sku, *mms.file_numbers(dbx)}}
+    check_missing(c, SUPPLIER_NAME, SKU_PREFIX, in_folder(), not LIMIT,
+                  availability.second_reading(in_folder), apply=APPLY)
 
 if __name__ == "__main__":
     main()

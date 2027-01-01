@@ -19,24 +19,33 @@ Pipeline:
 
 Env: IJ_USER, IJ_PASSWORD (B2B login) + the usual WOOCOMMERCE_*/WP_*/OPENAI_*.
 """
-import sys, io, os, math, time, collections, json
+import collections
+import io
+import json
+import math
+import os
+import sys
+import time
+
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", write_through=True)
 import warnings; warnings.filterwarnings("ignore")
 from dotenv import load_dotenv; load_dotenv()
 import re as _re
 
+from config.golyan_mapping import CLASSIFIER_HINTS, FURNITURE_TARGETS
 from src.core.config_loader import load_app_settings, load_shipping_class_mapping
 from src.core.constants import META_SYNC_MANAGED
 from src.core.utils import stable_sku
 from src.enrichment.openai_client import OpenAIClient
-from src.enrichment.product_content_generator import ProductContentGenerator
 from src.enrichment.product_classifier import ProductClassifier
+from src.enrichment.product_content_generator import ProductContentGenerator
 from src.models.product import SupplierProduct
-from src.woocommerce.client import WooCommerceClient
-from src.woocommerce.category_service import CategoryService
-from src.woocommerce.product_service import ProductService
-from config.golyan_mapping import FURNITURE_TARGETS, CLASSIFIER_HINTS
+from src.suppliers import availability
 from src.suppliers import israel_judaica_supplier as ij
+from src.woocommerce.category_service import CategoryService
+from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
+from src.woocommerce.product_service import ProductService
 
 SUPPLIER_KEY = "art"
 SKU_PREFIX = "ART"
@@ -280,6 +289,11 @@ def main():
     print(f"\n=== APPLIED. created={created} updated={updated} dup-name-skipped={dup_name} "
           f"no-image={no_image} failed={failed} ===", flush=True)
 
+    def store_skus(items):
+        return {stable_sku(supplier_key=SUPPLIER_KEY, product_id=p["sku"], product_url="", prefix=SKU_PREFIX): True
+                for p in items if p["sku"]}
+    check_missing(c, "ART", SKU_PREFIX, store_skus(products), not LIMIT,
+                  availability.second_reading(lambda: store_skus(ij.fetch_all(session))), apply=APPLY)
 
 if __name__ == "__main__":
     main()
