@@ -22,6 +22,7 @@ from bs4 import BeautifulSoup
 from src.core.config_loader import SupplierConfig
 from src.models.product import SupplierProduct
 from src.scraping.http_client import HttpClient
+from src.suppliers import availability
 from src.suppliers.base_supplier import BaseSupplier
 
 BASE = "https://www.perlahome.co.il"
@@ -58,7 +59,11 @@ class PerlahomeSupplier(BaseSupplier):
                 self.logger.info(f"  '{cat_name}': +{len(products) - before} new items")
             except Exception as exc:
                 self.logger.warning(f"  Category '{cat_name}' failed: {exc}")
+                self.mark_scrape_incomplete(f"category {cat_name} failed")
         return products
+
+    def missing_lookup(self):
+        return availability.perla(self.http)
 
     # ── HTTP helpers ─────────────────────────────────────────────
 
@@ -104,6 +109,7 @@ class PerlahomeSupplier(BaseSupplier):
                 soup = self._get_soup(url)
             except Exception as exc:
                 self.logger.warning(f"  page {page} of {cat_url} failed: {exc}")
+                self.mark_scrape_incomplete(f"page {page} of a category failed")
                 break
 
             items = soup.select("div.layout_list_item[id^='item_id_']")

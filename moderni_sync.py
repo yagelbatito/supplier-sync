@@ -31,9 +31,11 @@ from src.enrichment.openai_client import OpenAIClient
 from src.enrichment.product_classifier import ProductClassifier
 from src.enrichment.product_content_generator import ProductContentGenerator
 from src.models.product import SupplierProduct
+from src.suppliers import availability
 from src.suppliers import moderni_supplier as mod
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
 from src.woocommerce.product_service import ProductService
 
 SUPPLIER_NAME = "Moderni"            # meta only, never shown to customers
@@ -219,6 +221,11 @@ def main():
             stopped += 1
     print(f"=== APPLIED: created={created} updated={updated} out-of-stock={stopped} failed={failed} ===")
 
+    def in_drive():
+        photos_now = mod.list_photos()
+        return {f"{SKU_PREFIX}-{i.sku}": True for i in items if i.photo in photos_now}
+    check_missing(c, SUPPLIER_NAME, SKU_PREFIX, {f"{SKU_PREFIX}-{i.sku}": True for i in items}, bool(live) and not limit,
+                  availability.second_reading(in_drive), apply=apply)
 
 if __name__ == "__main__":
     main()

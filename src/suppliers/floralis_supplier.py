@@ -17,6 +17,7 @@ from src.core.config_loader import SupplierConfig
 from src.models.product import SupplierProduct
 from src.scraping.http_client import HttpClient
 from src.scraping.parser_utils import find_images, find_price
+from src.suppliers import availability
 from src.suppliers.base_supplier import BaseSupplier
 
 BASE = "https://www.floralis.co.il"
@@ -41,10 +42,14 @@ class FloralisSupplier(BaseSupplier):
     def __init__(self, config: SupplierConfig, http: HttpClient):
         super().__init__(config, http)
 
+    def missing_lookup(self):
+        return availability.shopify(self.http)
+
     def scrape(self) -> list[SupplierProduct]:
         products = self._scrape_via_json()
         if not products:
             self.logger.warning("JSON scrape returned nothing, falling back to HTML")
+            self.mark_scrape_incomplete("the JSON catalog did not answer")
             products = self._scrape_via_html()
         return products
 

@@ -61,6 +61,10 @@ class BaseSupplier(ABC):
         except ValueError:
             return 0
 
+    def missing_lookup(self):
+        """product → is it still offered? None when this supplier can't be asked."""
+        return None
+
     def should_stop_scraping(self, collected: list[SupplierProduct]) -> bool:
         """Helper for supplier loops — break when scrape_limit reached."""
         return self.scrape_limit > 0 and len(collected) >= self.scrape_limit

@@ -25,6 +25,7 @@ import warnings
 warnings.filterwarnings("ignore")
 import re as _re
 
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -37,9 +38,11 @@ from src.enrichment.openai_client import OpenAIClient
 from src.enrichment.product_classifier import ProductClassifier
 from src.enrichment.product_content_generator import ProductContentGenerator
 from src.models.product import SupplierProduct
+from src.suppliers import availability
 from src.suppliers import avigifts_supplier as avi
 from src.woocommerce.category_service import CategoryService
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
 from src.woocommerce.product_service import ProductService
 
 SUPPLIER_KEY = "avigifts"
@@ -261,6 +264,12 @@ def main():
     print(f"\n=== APPLIED. created={created} updated={updated} dup-name-skipped={dup_name} "
           f"no-image={no_image} failed={failed} ===", flush=True)
 
+    seen = {stable_sku(supplier_key=SUPPLIER_KEY, product_id=k, product_url="", prefix=SKU_PREFIX): p["in_stock"]
+            for k, p in by_sku.items()}
+    with requests.Session() as http:
+        http.verify = False      # as in the catalog fetch
+        check_missing(c, "AviGifts", SKU_PREFIX, seen, avi.LAST_FETCH["complete"] and not LIMIT,
+                      availability.store_api(avi.BASE, http), apply=APPLY)
 
 if __name__ == "__main__":
     main()

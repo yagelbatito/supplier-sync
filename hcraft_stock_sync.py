@@ -23,7 +23,9 @@ load_dotenv()
 
 import hcraft_common as H
 from src.core.config_loader import load_app_settings
+from src.suppliers import availability
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
 from src.woocommerce.owner_lock import META_HIDDEN_LOCK, is_locked
 
 APPLY = "--apply" in sys.argv
@@ -39,8 +41,10 @@ def main():
     cats = H.categories(tok)
 
     stats = {"checked": 0, "unchanged": 0, "updated": 0, "var_updated": 0, "own_qty": 0, "missing": 0, "failed": 0}
+    seen = {}
     for cat_name, (_store_cat, _mult) in H.TARGETS.items():
         prods = H.fetch_category(tok, cats[cat_name])
+        seen.update({f"{H.SKU_PREFIX}-{p['id']}": True for p in prods})
         for g in H.group_products(prods):
             rep_color, rep = g["members"][0]
             sku = f"{H.SKU_PREFIX}-{rep['id']}"
@@ -102,6 +106,11 @@ def main():
     print(f"\n=== Home Craft stock sync {'APPLIED' if APPLY else 'DRY-RUN'} ===", flush=True)
     print(stats, flush=True)
 
+    def read_again():
+        t = H.get_token()
+        ids = H.categories(t)
+        return {f"{H.SKU_PREFIX}-{p['id']}": True for name in H.TARGETS for p in H.fetch_category(t, ids[name])}
+    check_missing(wc, "Home Craft", H.SKU_PREFIX, seen, True, availability.second_reading(read_again), apply=APPLY)
 
 if __name__ == "__main__":
     main()

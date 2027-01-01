@@ -24,25 +24,27 @@ warnings.filterwarnings("ignore")
 
 from src.core.config_loader import (
     load_app_settings,
-    load_suppliers,
     load_category_mapping,
     load_keyword_rules,
     load_shipping_class_mapping,
+    load_suppliers,
 )
-from src.core.constants import STATUS_DRAFT, STATUS_PUBLISH, STOCK_IN, STOCK_OUT
+from src.core.constants import META_SUPPLIER_URL, STATUS_DRAFT, STATUS_PUBLISH, STOCK_IN, STOCK_OUT
 from src.core.exceptions import WooCommerceError
 from src.core.logger import get_logger
 from src.enrichment.openai_client import OpenAIClient
 from src.enrichment.product_content_generator import ProductContentGenerator
-from src.matching.category_matcher import CategoryMatcher
-from src.matching.product_matcher import ProductMatcher
-from src.woocommerce.client import WooCommerceClient
-from src.woocommerce.category_service import CategoryService
-from src.woocommerce.media_service import MediaService
-from src.woocommerce.product_service import ProductService
 
 # Reuse the exact supplier factory + image-payload builder from main
-from src.main import build_supplier, _build_images_payload
+from src.main import _build_images_payload, build_supplier
+from src.matching.category_matcher import CategoryMatcher
+from src.matching.product_matcher import ProductMatcher
+from src.woocommerce.category_service import CategoryService
+from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.media_service import MediaService
+from src.woocommerce.missing_products import check_missing
+from src.woocommerce.owner_lock import meta_value
+from src.woocommerce.product_service import ProductService
 
 logger = get_logger("run_and_verify")
 
@@ -512,6 +514,7 @@ def run_supplier(key, config, svc_bundle, sku_filter=None):
         sup_report["abort_reason"] = f"scrape failed: {exc}"
         return sup_report
 
+    seen = {p.sku: p.is_available for p in products}
     # filter zero/no price
     products = [p for p in products if p.price and p.price > 0]
     # optional: only process a specific set of SKUs (targeted retry)
@@ -563,6 +566,20 @@ def run_supplier(key, config, svc_bundle, sku_filter=None):
                          f"{detail['name']}: {', '.join(detail.get('problems', []))} — continuing")
 
     sup_report["out_of_stock"] = stats["out_of_stock"]
+
+    # ── products the supplier no longer offers ──
+    lookup = supplier.missing_lookup()
+    if lookup and not sku_filter:
+        try:
+            sup_report["missing"] = check_missing(
+                product_svc._client, config.supplier_name, config.sku_prefix, seen,
+                supplier.scrape_was_complete and not supplier.scrape_limit
+                and not settings.max_products_per_supplier, lookup,
+                apply=not settings.dry_run,
+                from_sync=lambda p: bool(meta_value(p, META_SUPPLIER_URL)))
+        except Exception as exc:
+            logger.error(f"[{key}] missing-products check failed: {exc}", exc_info=True)
+
     logger.info(
         f"[{key}] done: created={sup_report['created']} updated={sup_report['updated']} "
         f"fixed={sup_report['fixed']} restored={sup_report['restored']} "

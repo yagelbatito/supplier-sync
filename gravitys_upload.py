@@ -20,11 +20,14 @@ import urllib.request
 import warnings
 
 warnings.filterwarnings("ignore")
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
 from src.core.config_loader import load_app_settings
+from src.suppliers import availability
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
 
 APPLY = "--apply" in sys.argv
 LIMIT = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--limit=")), 0)
@@ -32,6 +35,8 @@ MULT = 0.85
 MAP_PATH = os.path.join("config", "gravitys_categories.json")   # owner-approved sku -> cat_id
 STORE_API = "https://gravitys.co.il/wp-json/wc/store/v1/products?per_page=100&page={}"
 SUPPLIER = "Gravity's"
+
+FULL_SCAN = {"ok": True}
 
 
 def scrape_gravitys():
@@ -45,6 +50,7 @@ def scrape_gravitys():
             batch = json.load(urllib.request.urlopen(req, timeout=40))
         except Exception as exc:
             print(f"  scrape stop page {page}: {exc}", flush=True)
+            FULL_SCAN["ok"] = False
             break
         if not batch:
             break
@@ -137,6 +143,10 @@ def main():
 
     print(f"\n=== {'APPLIED' if APPLY else 'DRY-RUN'} ===\n{stats}", flush=True)
 
+    seen = {f"GRV-{k}": p.get("is_in_stock", True) for k, p in by_sku.items() if k}
+    with requests.Session() as http:
+        check_missing(c, SUPPLIER, "GRV", seen, FULL_SCAN["ok"] and not LIMIT,
+                      availability.store_api("https://gravitys.co.il", http, sku_of=lambda p: p["sku"][4:]), apply=APPLY)
 
 if __name__ == "__main__":
     main()

@@ -22,8 +22,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src.core.config_loader import load_app_settings
+from src.suppliers import availability
 from src.suppliers.muriel_name import erase_name_bytes
 from src.woocommerce.client import WooCommerceClient
+from src.woocommerce.missing_products import check_missing
 
 DATA_URL = "https://muriel-art-catalog.vercel.app/data.json"
 IMG_BASE = "https://muriel-art-catalog.vercel.app/img/v/"
@@ -270,6 +272,11 @@ def main():
     print(f"\n=== Muriel sync {'APPLIED' if APPLY else 'DRY-RUN'} ===", flush=True)
     print(stats, flush=True)
 
+    def in_catalog():
+        d = requests.get(DATA_URL, headers={"User-Agent": UA}, timeout=90).json()
+        return {f"MUR-{it['id']}": True for it in d["items"]}
+    check_missing(c, "Muriel", "MUR", {f"MUR-{it['id']}": True for it in items}, bool(items),
+                  availability.second_reading(in_catalog), apply=APPLY)
 
 if __name__ == "__main__":
     main()
