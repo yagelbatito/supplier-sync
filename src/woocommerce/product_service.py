@@ -4,6 +4,7 @@ All product-level interactions go through this service.
 """
 import datetime as _dt
 import os
+import re
 from typing import Optional
 
 from src.core.blocklist import is_blocked
@@ -157,7 +158,7 @@ class ProductService:
         """The product's current meta. Read fresh, never from the SKU cache: a
         sync runs for hours and the owner may lock a product meanwhile. If the
         read fails we raise, rather than risk overwriting the owner's decision."""
-        return self._client.get(f"products/{wc_id}", params={"_fields": "id,meta_data"})
+        return self._client.get(f"products/{wc_id}", params={"_fields": "id,meta_data,images"})
 
     def is_hidden_by_owner(self, wc_id: int) -> bool:
         return is_locked(self._lock_state(wc_id), META_HIDDEN_LOCK)
@@ -175,9 +176,28 @@ class ProductService:
             if is_locked(state, META_HIDDEN_LOCK):
                 payload.pop("status", None)
                 payload.pop("stock_status", None)
+            if not images_payload and not state.get("images"):
+                return self._update_without_picture(wc_id, product, payload)
         result = self._client.put(f"products/{wc_id}", payload)
         logger.info(f"Updated WC product ID={wc_id} SKU={product.sku}")
         return result
+
+    def _update_without_picture(self, wc_id: int, product: SupplierProduct, payload: dict) -> dict:
+        """The store product has no picture. Take the supplier's picture if there is
+        one by now; otherwise the product must not be (re)published."""
+        pictures = [{"src": u} for u in product.images
+                    if u.startswith("http") and not re.search(r"logo|placeholder", u, re.I)][:5]
+        if pictures:
+            try:
+                result = self._client.put(f"products/{wc_id}", {**payload, "images": pictures})
+                logger.info(f"Picture added: ID={wc_id} SKU={product.sku}")
+                return result
+            except Exception as exc:
+                logger.warning(f"Picture could not be added [{product.sku}]: {str(exc)[:120]}")
+        if payload.get("status") == STATUS_PUBLISH:
+            payload = {**payload, "status": STATUS_DRAFT}
+        logger.info(f"Still no picture, kept as draft: ID={wc_id} SKU={product.sku}")
+        return self._client.put(f"products/{wc_id}", payload)
 
     def update_price_only(self, wc_id: int, product: SupplierProduct) -> dict:
         state = self._lock_state(wc_id)
@@ -214,7 +234,8 @@ class ProductService:
         return self._client.put(f"products/{wc_id}", {"status": STATUS_DRAFT})
 
     def set_publish(self, wc_id: int) -> dict:
-        if self.is_hidden_by_owner(wc_id):
+        state = self._lock_state(wc_id)
+        if is_locked(state, META_HIDDEN_LOCK) or not state.get("images"):
             return {}
         return self._client.put(f"products/{wc_id}", {"status": STATUS_PUBLISH})
 
