@@ -190,6 +190,11 @@ class PerlahomeSupplier(BaseSupplier):
         if price_el:
             price = self._parse_price(price_el.get_text(" ", strip=True))
 
+        # Crossed-out regular price. The element is always there, and is empty
+        # when Perla does not discount the product.
+        origin_el = div.select_one("p.origin_price")
+        regular_price = self._parse_price(origin_el.get_text(" ", strip=True)) if origin_el else 0.0
+
         # Stock status
         stock_el = div.select_one("span.stock_state")
         stock_text = stock_el.get_text(strip=True).lower() if stock_el else ""
@@ -204,6 +209,7 @@ class PerlahomeSupplier(BaseSupplier):
             name=name,
             supplier_url=prod_link,
             price=price,
+            regular_price=regular_price,
             images=images,
             stock_status=stock_status,
             supplier_product_id=item_code,

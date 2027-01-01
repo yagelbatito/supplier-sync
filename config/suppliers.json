@@ -36,6 +36,7 @@
     "base_url": "https://www.perlahome.co.il",
     "enabled": true,
     "price_multiplier": 0.70,
+    "discounted_price_multiplier": 0.88,
     "round_prices": true,
     "round_to": "X.00",
     "draft_when_out_of_stock": true,
@@ -45,7 +46,7 @@
     "default_category": "מוצרים נוספים",
     "scraper_type": "requests",
     "sku_prefix": "PER",
-    "notes": "Perla Home decor supplier — Konimbo-based, 30% off list price"
+    "notes": "Perla Home decor supplier — Konimbo-based, 30% off full prices, 12% off prices Perla already discounted"
   },
   "julian": {
     "supplier_name": "Golyan",

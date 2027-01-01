@@ -78,7 +78,7 @@ class BaseSupplier(ABC):
 
         # Apply pricing
         for p in products:
-            p.calculated_price = calculate_price(p.price, self.config)
+            p.calculated_price = calculate_price(p.price, self.config, p.regular_price)
 
         return products
 

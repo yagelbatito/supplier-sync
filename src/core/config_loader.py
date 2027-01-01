@@ -72,6 +72,9 @@ class SupplierConfig:
     scraper_type: str                 # "requests" | "selenium"
     sku_prefix: str
     notes: str = ""
+    # Used instead of price_multiplier when the supplier itself already shows
+    # the product at a discount (a crossed-out regular price). None = no difference.
+    discounted_price_multiplier: float | None = None
     extra: dict = field(default_factory=dict)  # any future keys
 
 
@@ -85,6 +88,7 @@ def load_suppliers() -> dict[str, SupplierConfig]:
             "round_prices", "round_to", "draft_when_out_of_stock",
             "allow_republish", "sync_images", "regenerate_content",
             "default_category", "scraper_type", "sku_prefix", "notes",
+            "discounted_price_multiplier",
         }
         extra = {k: v for k, v in cfg.items() if k not in known_keys}
         suppliers[key] = SupplierConfig(
@@ -103,6 +107,10 @@ def load_suppliers() -> dict[str, SupplierConfig]:
             scraper_type=cfg.get("scraper_type", "requests"),
             sku_prefix=cfg.get("sku_prefix", key[:3].upper()),
             notes=cfg.get("notes", ""),
+            discounted_price_multiplier=(
+                float(cfg["discounted_price_multiplier"])
+                if cfg.get("discounted_price_multiplier") is not None else None
+            ),
             extra=extra,
         )
     logger.info(f"Loaded {len(suppliers)} supplier configs")

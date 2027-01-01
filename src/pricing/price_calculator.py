@@ -10,24 +10,31 @@ from src.core.logger import get_logger
 logger = get_logger(__name__)
 
 
-def calculate_price(original_price: float, config: SupplierConfig) -> float:
+def calculate_price(original_price: float, config: SupplierConfig, regular_price: float = 0.0) -> float:
     """
     Apply supplier price multiplier and optional rounding.
 
     Examples:
         Julian: 100 * 0.70 = 70.00
         Leopard: 100 * 0.90 = 90.00  → rounded to 89.90 if round_to=X.90
+
+    regular_price is the supplier's crossed-out price. When it is higher than
+    original_price the supplier already discounts the product, and the
+    supplier's discounted_price_multiplier (if set) is used instead.
     """
     if original_price <= 0:
         return 0.0
 
-    price = original_price * config.price_multiplier
+    multiplier = config.price_multiplier
+    if regular_price > original_price and config.discounted_price_multiplier is not None:
+        multiplier = config.discounted_price_multiplier
+    price = original_price * multiplier
 
     if config.round_prices:
         price = _round_price(price, config.round_to)
 
     logger.debug(
-        f"[{config.key}] {original_price:.2f} × {config.price_multiplier} "
+        f"[{config.key}] {original_price:.2f} × {multiplier} "
         f"= {price:.2f} (round_to={config.round_to})"
     )
     return price

@@ -22,6 +22,7 @@ class SupplierProduct:
 
     # ── Pricing ───────────────────────────────────────────────────
     price: float = 0.0           # supplier's listed price
+    regular_price: float = 0.0   # supplier's crossed-out price; 0 when not discounted
     calculated_price: float = 0.0  # after multiplier / rounding
     currency: str = "ILS"
 
