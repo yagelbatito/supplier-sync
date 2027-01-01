@@ -42,10 +42,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           LIMIT: ${{ inputs.limit }}
         run: |
-          ARGS=()
-          if [ "$MODE" != "preview" ]; then ARGS+=("--$MODE"); fi
-          if [ -n "$LIMIT" ]; then ARGS+=("--limit=$LIMIT"); fi
-          python -u mms_remove_badges.py "${ARGS[@]}"
+          python -u list_products.py
       - uses: actions/upload-artifact@v4
         if: always() && inputs.mode == 'preview'
         with:
