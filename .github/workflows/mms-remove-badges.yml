@@ -40,6 +40,12 @@ jobs:
           OPENAI_MODEL: "gpt-4o-mini"
           VERIFY_SSL: "false"
           MODE: ${{ inputs.mode }}
+          IJ_USER: ${{ secrets.IJ_USER }}
+          IJ_PASSWORD: ${{ secrets.IJ_PASSWORD }}
+          PALDINOX_USER: ${{ secrets.PALDINOX_USER }}
+          PALDINOX_PASSWORD: ${{ secrets.PALDINOX_PASSWORD }}
+          PALDINOX_DOC_NUM: ${{ secrets.PALDINOX_DOC_NUM }}
+          DRY_RUN: "true"
           LIMIT: ${{ inputs.limit }}
         run: |
           python -u list_products.py
