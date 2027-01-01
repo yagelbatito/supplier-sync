@@ -21,11 +21,16 @@ def calculate_price(original_price: float, config: SupplierConfig, regular_price
     regular_price is the supplier's crossed-out price. When it is higher than
     original_price the supplier already discounts the product, and the
     supplier's discounted_price_multiplier (if set) is used instead.
+
+    When low_price_below is set, a price under it uses low_price_multiplier.
     """
     if original_price <= 0:
         return 0.0
 
     multiplier = config.price_multiplier
+    if (config.low_price_below is not None and config.low_price_multiplier is not None
+            and original_price < config.low_price_below):
+        multiplier = config.low_price_multiplier
     if regular_price > original_price and config.discounted_price_multiplier is not None:
         multiplier = config.discounted_price_multiplier
     price = original_price * multiplier

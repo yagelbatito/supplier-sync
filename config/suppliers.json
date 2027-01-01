@@ -20,6 +20,8 @@
     "base_url": "https://www.floralis.co.il",
     "enabled": true,
     "price_multiplier": 0.85,
+    "low_price_below": 1000,
+    "low_price_multiplier": 0.88,
     "round_prices": true,
     "round_to": "X.00",
     "draft_when_out_of_stock": true,
@@ -29,7 +31,7 @@
     "default_category": "מוצרים נוספים",
     "scraper_type": "requests",
     "sku_prefix": "FLO",
-    "notes": "Floralis furniture supplier - Shopify based"
+    "notes": "Floralis furniture supplier - Shopify based, 15% off from 1000 ILS, 12% off below"
   },
   "perlahome": {
     "supplier_name": "Perla Home",

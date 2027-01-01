@@ -75,7 +75,16 @@ class SupplierConfig:
     # Used instead of price_multiplier when the supplier itself already shows
     # the product at a discount (a crossed-out regular price). None = no difference.
     discounted_price_multiplier: float | None = None
+    # Used instead of price_multiplier when the supplier's price is below
+    # low_price_below. None = one rule for every price.
+    low_price_below: float | None = None
+    low_price_multiplier: float | None = None
     extra: dict = field(default_factory=dict)  # any future keys
+
+
+def _optional_float(cfg: dict, key: str) -> float | None:
+    value = cfg.get(key)
+    return None if value is None else float(value)
 
 
 def load_suppliers() -> dict[str, SupplierConfig]:
@@ -88,7 +97,7 @@ def load_suppliers() -> dict[str, SupplierConfig]:
             "round_prices", "round_to", "draft_when_out_of_stock",
             "allow_republish", "sync_images", "regenerate_content",
             "default_category", "scraper_type", "sku_prefix", "notes",
-            "discounted_price_multiplier",
+            "discounted_price_multiplier", "low_price_below", "low_price_multiplier",
         }
         extra = {k: v for k, v in cfg.items() if k not in known_keys}
         suppliers[key] = SupplierConfig(
@@ -107,10 +116,9 @@ def load_suppliers() -> dict[str, SupplierConfig]:
             scraper_type=cfg.get("scraper_type", "requests"),
             sku_prefix=cfg.get("sku_prefix", key[:3].upper()),
             notes=cfg.get("notes", ""),
-            discounted_price_multiplier=(
-                float(cfg["discounted_price_multiplier"])
-                if cfg.get("discounted_price_multiplier") is not None else None
-            ),
+            discounted_price_multiplier=_optional_float(cfg, "discounted_price_multiplier"),
+            low_price_below=_optional_float(cfg, "low_price_below"),
+            low_price_multiplier=_optional_float(cfg, "low_price_multiplier"),
             extra=extra,
         )
     logger.info(f"Loaded {len(suppliers)} supplier configs")
