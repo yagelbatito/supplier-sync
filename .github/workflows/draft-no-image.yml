@@ -43,7 +43,7 @@ jobs:
           VERIFY_SSL: "false"
           LOG_LEVEL: "INFO"
         run: |
-          if [ "${{ github.event.inputs.apply }}" = "" ]; then
+          if [ "${{ github.event.inputs.apply }}" != "apply" ]; then
             python -u draft_no_image.py
           else
             python -u draft_no_image.py --apply
