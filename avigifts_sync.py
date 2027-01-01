@@ -210,6 +210,16 @@ def main():
         if str(meta.get(META_SYNC_MANAGED, "")).lower() in ("true", "1"):
             existing_names.add(_norm(p.get("name", "")))
 
+    bare = [(k, p) for k, p in by_sku.items() if "_target" in p and not p["images"]]
+    for k, p in bare:
+        try:
+            p["images"] = avi.find_picture(k, by_sku)
+        except Exception as exc:
+            print(f"   picture look-up failed [{k}]: {str(exc)[:60]}", flush=True)
+        time.sleep(0.3)
+    print(f"no picture in the feed: {len(bare)}; found in the supplier's library: "
+          f"{sum(bool(p['images']) for _, p in bare)}", flush=True)
+
     created = updated = dup_name = failed = no_image = 0
     for src_sku, p in by_sku.items():
         if "_target" not in p:

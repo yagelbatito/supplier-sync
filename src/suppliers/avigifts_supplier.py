@@ -64,6 +64,25 @@ def _normalize(raw: dict) -> Optional[dict]:
     }
 
 
+def find_picture(sku: str, other_skus=(), session=None) -> list:
+    """Avi Gifts leaves some products without a picture although the photo is in
+    their media library, named after the SKU (c2-15-scaled.jpg, b23-1-scaled.jpg).
+    Only a file named exactly after this SKU counts, and never one that carries
+    another product's SKU (c5-2.jpg is product c5-2, not a second photo of c5)."""
+    r = (session or requests).get(f"{BASE}/wp-json/wp/v2/media", params={"search": sku, "per_page": 50},
+                                  timeout=40, verify=False, headers={"User-Agent": UA})
+    if r.status_code != 200:
+        return []
+    exact = re.compile(re.escape(sku.lower()) + r"(-[1-9])?(-scaled)?\.(jpe?g|png|webp)")
+    others = {s.lower() for s in other_skus} - {sku.lower()}
+    found = []
+    for url in (m.get("source_url") or "" for m in r.json()):
+        name = url.rsplit("/", 1)[-1].lower()
+        if exact.fullmatch(name) and re.sub(r"(-scaled)?\.\w+$", "", name) not in others:
+            found.append(url)
+    return sorted(found)
+
+
 def fetch_all(per_page: int = 100, max_pages: int = 0, delay: float = 0.3) -> list:
     """Fetch every product from the Avi Gifts Store API (paginated)."""
     out: list = []
