@@ -64,6 +64,11 @@ def _normalize(raw: dict) -> Optional[dict]:
     }
 
 
+# Library photos that must not be used: a handwritten SKU note is in the picture,
+# and c2-20 also shows a black mezuzah instead of the silver one.
+BAD_PICTURES = {"c2-20-scaled.jpg", "c5-20-scaled.jpg"}
+
+
 def find_picture(sku: str, other_skus=(), session=None) -> list:
     """Avi Gifts leaves some products without a picture although the photo is in
     their media library, named after the SKU (c2-15-scaled.jpg, b23-1-scaled.jpg).
@@ -78,7 +83,7 @@ def find_picture(sku: str, other_skus=(), session=None) -> list:
     found = []
     for url in (m.get("source_url") or "" for m in r.json()):
         name = url.rsplit("/", 1)[-1].lower()
-        if exact.fullmatch(name) and re.sub(r"(-scaled)?\.\w+$", "", name) not in others:
+        if name not in BAD_PICTURES and exact.fullmatch(name) and re.sub(r"(-scaled)?\.\w+$", "", name) not in others:
             found.append(url)
     return sorted(found)
 
